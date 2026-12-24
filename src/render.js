@@ -1,0 +1,282 @@
+import * as THREE from 'three';
+import { EDGE, clamp, smooth } from './wave.js';
+
+const COLS = (() => { // offsets from the surfer, metres behind (+) / ahead (-)
+  const a = [0]; let x = 0, st = 0.38;
+  while (x < 120) { if (x > 13) st *= 1.17; x += st; a.push(x); }
+  return Float32Array.from([...a.slice(1).reverse().map(v => -v), ...a]);
+})();
+const ROWS = (() => {
+  const r = [];
+  for (let i = 0; i < 24; i++) r.push(0.3 * i / 24);
+  for (let i = 0; i < 50; i++) r.push(0.3 + 0.4 * i / 50);
+  for (let i = 0; i <= 30; i++) r.push(0.7 + 0.3 * i / 30);
+  return Float32Array.from(r);
+})();
+
+// Tileable noise: R height, GB slope, A lacy foam cells.
+function noiseTexture() {
+  const N = 256, h = new Float32Array(N * N), cell = new Float32Array(N * N);
+  let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (const [f, a] of [[4, .5], [8, .27], [16, .15], [32, .09], [64, .05]]) {
+    const g = Float32Array.from({ length: f * f }, rnd);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const X = x * f / N, Y = y * f / N, i = X | 0, j = Y | 0; let u = X - i, v = Y - j; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
+      const G = (p, q) => g[(q % f) * f + p % f];
+      h[y * N + x] += a * ((G(i, j) * (1 - u) + G(i + 1, j) * u) * (1 - v) + (G(i, j + 1) * (1 - u) + G(i + 1, j + 1) * u) * v);
+    }
+  }
+  const K = 12, pts = Array.from({ length: K * K }, (_, i) => [(i % K + rnd()) * N / K, ((i / K | 0) + rnd()) * N / K]);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    let a = 1e9, b = 1e9; const cx = x * K / N | 0, cy = y * K / N | 0;
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+      const p = pts[((cy + j + K) % K) * K + (cx + i + K) % K];
+      let dx = Math.abs(p[0] - x), dy = Math.abs(p[1] - y); dx = Math.min(dx, N - dx); dy = Math.min(dy, N - dy);
+      const d = Math.hypot(dx, dy); if (d < a) { b = a; a = d; } else if (d < b) b = d;
+    }
+    cell[y * N + x] = clamp(1 - (b - a) / 9);
+  }
+  const d = new Uint8Array(N * N * 4), at = (x, y) => h[((y + N) % N) * N + (x + N) % N];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const i = (y * N + x) * 4;
+    d[i] = clamp((at(x, y) - .2) * 1.6) * 255;
+    d[i + 1] = clamp(.5 + (at(x + 1, y) - at(x - 1, y)) * 5) * 255; d[i + 2] = clamp(.5 + (at(x, y + 1) - at(x, y - 1)) * 5) * 255;
+    d[i + 3] = clamp(cell[y * N + x] * .75 + (at(x, y) - .3) * .5) * 255;
+  }
+  const t = new THREE.DataTexture(d, N, N); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = 8; t.needsUpdate = true;
+  return t;
+}
+
+const SKY = /* glsl */`
+uniform vec3 uSun; uniform vec3 uHorizon; uniform vec3 uZenith; uniform sampler2D uNoise;
+vec3 sky(vec3 d){
+  float h = max(d.y, 0.0);
+  vec3 c = mix(uHorizon, uZenith, 1.0 - exp(-h * 3.6));
+  float s = max(dot(d, uSun), 0.0);
+  c += vec3(1.0, .62, .3) * (pow(s, 6.0) * .28 + pow(s, 60.0) * .5);
+  return c;
+}`;
+const TONE = `gl_FragColor.rgb = 1.0 - exp(-gl_FragColor.rgb * 1.35);\n#include <colorspace_fragment>`;
+
+export class Scenery {
+  constructor(scene) {
+    this.scene = scene; this.sign = 1;
+    const noise = noiseTexture();
+    this.shared = {
+      uSun: { value: new THREE.Vector3(-0.62, 0.42, -0.66).normalize() }, uNoise: { value: noise }, uTime: { value: 0 },
+      uHorizon: { value: new THREE.Color('#ffd9b0') }, uZenith: { value: new THREE.Color('#2a7fc0') },
+    };
+    this.buildSky(); this.buildWater(); this.buildIslands(); this.buildBoard(); this.buildSpray(); this.buildVeil();
+  }
+  buildSky() {
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(2400, 32, 20), new THREE.ShaderMaterial({
+      side: THREE.BackSide, depthWrite: false, uniforms: this.shared,
+      vertexShader: `varying vec3 vD; void main(){ vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+      fragmentShader: `${SKY} varying vec3 vD; void main(){ vec3 d = normalize(vD); vec3 c = sky(d);
+        vec2 p = d.xz / max(d.y + .12, .05);
+        float n = texture2D(uNoise, p * .05).r * .65 + texture2D(uNoise, p * vec2(.19,.12)).r * .35;
+        c = mix(c, vec3(1.25,1.08,.98), smoothstep(.48,.85,n) * smoothstep(.02,.3,d.y) * .75);
+        c += vec3(9.,6.5,4.) * smoothstep(.9994,.9998,dot(d,uSun));
+        gl_FragColor = vec4(c,1.); ${TONE} }`,
+    })); this.sky.frustumCulled = false; this.sky.renderOrder = -10; this.scene.add(this.sky);
+  }
+  buildWater() {
+    this.uniforms = { ...this.shared, SGN: { value: -1 },
+      uDeep: { value: new THREE.Color('#04384f') }, uTeal: { value: new THREE.Color('#0d8a8c') }, uGlowC: { value: new THREE.Color('#3fd0b4') } };
+    const mat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide, uniforms: this.uniforms,
+      vertexShader: /* glsl */`
+        attribute vec2 aTex; attribute vec4 aMix; uniform float SGN; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM;
+        void main(){ vec4 w = modelMatrix * vec4(position,1.0); vP = w.xyz; vN = normal; vM = aMix;
+          #ifdef FLAT
+            vT = vec2(-w.z, SGN*w.x); vM = vec4(.04,0.,0.,0.);
+          #else
+            vT = aTex;
+          #endif
+          gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: /* glsl */`${SKY}
+        uniform float uTime; uniform vec3 uDeep, uTeal, uGlowC; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM;
+        // vM: foam, glow (thin lip), inside barrel, face height
+        void main(){
+          float dist = distance(cameraPosition, vP);
+          vec3 V = (cameraPosition - vP) / dist;
+          vec3 N0 = normalize(vN);
+          float t = uTime;
+          vec4 a = texture2D(uNoise, vT * .125 + vec2(t*.012, t*.02));
+          vec4 b = texture2D(uNoise, vT * .5 - vec2(t*.03, t*.017));
+          vec4 st = texture2D(uNoise, vT * vec2(1.0,.0625) + vec2(0., t*.02));     // water drawn up the face
+          float face = vM.w;
+          vec2 g = (a.gb - .5) * .9 + (b.gb - .5) * .55 * exp(-dist*.02);
+          g.x += (st.g - .5) * 1.1 * face;
+          vec3 T1 = normalize(cross(abs(N0.z) > .95 ? vec3(0.,1.,0.) : vec3(0.,0.,1.), N0)), T2 = cross(N0, T1);
+          vec3 N = normalize(N0 + (T2 * g.x + T1 * g.y) * .85 / (1. + dist*.012));
+          float nv = clamp(abs(dot(N, V)), 0., 1.);
+          float F = .02 + .98 * pow(1. - nv, 5.);
+          vec3 R = reflect(-V, N); 
+          float open = smoothstep(-.1, .75, -R.z);
+          vec3 inside = mix(uDeep, uTeal, .55 + .45*R.y) * .8;
+          vec3 refl = sky(vec3(R.x, abs(R.y), R.z));
+          refl = mix(refl, mix(inside, refl, open), vM.z);
+          float through = pow(max(dot(-V, uSun), 0.), 3.);
+          vec3 body = mix(uDeep, uTeal, clamp(face*.75 + .18*a.r + .1, 0., 1.));
+          float lines = smoothstep(.25,.75,st.r); body *= .62 + .62*lines*face + .25*a.r; body = mix(body, uDeep*1.1, (1.-vM.y)*vM.z*.35);
+          body += uGlowC * vM.y * (.05 + .30*lines + .10*a.r + .75*through);
+          vec3 c = mix(body, refl, F * (1. - .45*vM.z));
+          vec3 Hh = normalize(uSun + V);
+          c += vec3(1.,.8,.55) * pow(max(dot(N, Hh), 0.), 180.) * 2.2 * (1. - vM.z*.8);
+          float lace = texture2D(uNoise, vT*.25 + g*.03).a * .6 + texture2D(uNoise, vT*vec2(.75,.5) + g*.05).a * .4;
+          float f = smoothstep(1.02 - vM.x, 1.32 - vM.x, lace + .22*vM.x);
+          vec3 foam = mix(vec3(.50,.72,.80), vec3(1.15,1.08,1.0), clamp(.35 + .5*lace + .35*dot(N, uSun), 0., 1.));
+          foam *= mix(1., .72, vM.z);
+          c = mix(c, foam, f * .95);
+          vec3 vd = -V; vec3 hz = sky(normalize(vec3(vd.x, .015, vd.z)));
+          c = mix(c, hz, 1. - exp(-pow(dist * .0016, 1.4)));
+          gl_FragColor = vec4(c, 1.); ${TONE} }`,
+    });
+    const nc = COLS.length, nr = ROWS.length, g = this.geo = new THREE.BufferGeometry(), idx = [];
+    for (const [k, n] of [['position', 3], ['normal', 3], ['aTex', 2], ['aMix', 4]]) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(nc * nr * n), n).setUsage(THREE.DynamicDrawUsage));
+    for (let i = 0; i < nc - 1; i++) for (let j = 0; j < nr - 1; j++) { const a = i * nr + j, b = a + nr; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+    g.setIndex(idx);
+    this.waveMesh = new THREE.Mesh(g, mat); this.waveMesh.frustumCulled = false; this.scene.add(this.waveMesh);
+    const flat = mat.clone(); flat.uniforms = this.uniforms; flat.defines = { FLAT: 1 };
+    const pg = new THREE.PlaneGeometry(4600, 4600, 1, 1).rotateX(-Math.PI / 2);
+    this.sea = new THREE.Mesh(pg, flat); this.sea.position.y = -0.16; this.sea.frustumCulled = false; this.scene.add(this.sea);
+  }
+  // Rebuild the sheet around the surfer. world: X = -sign*shoreward, Z = -down-the-line
+  updateWave(sim) {
+    this.waveMesh.visible = !!sim; if (!sim) return;
+    const w = sim.wave, nc = COLS.length, nr = ROWS.length, A = this.geo.attributes, P = A.position.array, N = A.normal.array, T = A.aTex.array, M = A.aMix.array;
+    const col = this._col || (this._col = {}), q = this._q || (this._q = {}), sg = this.sign;
+    const Sm = sim.S - Math.floor(sim.S / 64) * 64 + EDGE, dm = sim.d - Math.floor(sim.d / 64) * 64;
+    let v = 0;
+    for (let i = 0; i < nc; i++) {
+      const x = sim.D + COLS[i], z = -(sim.d - COLS[i]);
+      w.column(x, col); let arc = 0, pu = 0, py = 0;
+      const wash = smooth(1, 4, x), fade = 1 - smooth(20, 60, x) * .5;
+      for (let j = 0; j < nr; j++, v++) {
+        const p = ROWS[j]; w.point(p, col, q);
+        if (j) arc += Math.hypot(q.u - pu, q.y - py); pu = q.u; py = q.y;
+        let y = q.y;
+        let foam = .10 + .16 * col.m, glow = 0, ins = 0;
+        const face = clamp((p - .29) / .04) * clamp((.86 - p) / .1) * (.6 + .4 * col.sig) * clamp(q.y / w.H * 2 + .3);
+        if (p >= .3 && p <= .7) {
+          const k = (p - .3) / .4;
+          glow = smooth(.35, .9, k) * col.m; ins = col.m * col.tau * (1 - col.kap);
+          foam += smooth(.90, 1, k) * .8 * smooth(-3, 1, x) + smooth(.12, 0, k) * .35 * col.tau;
+        } else if (p < .3) {
+          const imp = w.uc + w.a * .75;                      // where the lip lands
+          foam += .85 * wash * smooth(4.5, .4, Math.abs(q.u - imp)) + .5 * smooth(2, 12, x) * smooth(26, 4, q.u) * fade;
+          ins = col.tau * (1 - col.kap) * smooth(imp, w.uc, q.u);
+        } else {
+          const k = (p - .7) / .3; glow = smooth(.42, 0, k) * col.m * .8;
+          foam += smooth(.10, 0, k) * .8 * smooth(-3, 1, x) + .35 * wash * smooth(.6, .3, k);
+        }
+        if (col.kap > 0) {
+          foam = Math.max(foam, col.kap * (Math.abs(q.u - 4) < 10 ? 1.15 : .55) * fade);
+          y += col.kap * .35 * Math.sin(x * 1.9 + j * .8 + sim.t * 5) * Math.sin(j * .53 - sim.t * 3.1) * smooth(9, 3, Math.abs(q.u - 2)) * fade; glow *= 1 - col.kap;
+        }
+        const a = v * 3, b = v * 2, c = v * 4;
+        P[a] = -sg * (sim.S + q.u); P[a + 1] = y; P[a + 2] = z;
+        T[b] = dm - COLS[i]; T[b + 1] = Sm - arc;
+        M[c] = foam; M[c + 1] = glow; M[c + 2] = ins; M[c + 3] = face;
+      }
+    }
+    for (let i = 0; i < nc; i++) {
+      const i0 = Math.max(0, i - 1) * nr, i1 = Math.min(nc - 1, i + 1) * nr;
+      for (let j = 0; j < nr; j++) {
+        const a = (i0 + j) * 3, b = (i1 + j) * 3, c = (i * nr + Math.max(0, j - 1)) * 3, d = (i * nr + Math.min(nr - 1, j + 1)) * 3, o = (i * nr + j) * 3;
+        const ax = P[b] - P[a], ay = P[b + 1] - P[a + 1], az = P[b + 2] - P[a + 2], bx = P[d] - P[c], by = P[d + 1] - P[c + 1], bz = P[d + 2] - P[c + 2];
+        let x = (ay * bz - az * by) * sg, y = (az * bx - ax * bz) * sg, z = (ax * by - ay * bx) * sg; const l = Math.hypot(x, y, z) || 1;
+        N[o] = x / l; N[o + 1] = y / l; N[o + 2] = z / l;
+      }
+    }
+    for (const k in A) A[k].needsUpdate = true;
+  }
+  buildIslands() {
+    this.islands = new THREE.Group();
+    const mk = (r, hgt, from, to, seed, hex) => {
+      const pos = [], n = 160;
+      for (let i = 0; i <= n; i++) {
+        const f = i / n, a = from + (to - from) * f, env = Math.pow(Math.sin(Math.PI * f), .7);
+        const ridge = Math.abs(Math.sin(f * 9 + seed)) * .5 + Math.abs(Math.sin(f * 23 + seed * 2)) * .25 + Math.abs(Math.sin(f * 61 + seed)) * .08 + .25;
+        pos.push(Math.sin(a) * r, -3, -Math.cos(a) * r, Math.sin(a) * r, env * ridge * hgt, -Math.cos(a) * r);
+      }
+      const ix = []; for (let i = 0; i < n; i++) { const k = i * 2; ix.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(ix);
+      const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { uC: { value: new THREE.Color(hex) }, uM: { value: new THREE.Color('#ffd9b0') } },
+        vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }`,
+        fragmentShader: `uniform vec3 uC, uM; varying vec3 vP; void main(){ gl_FragColor = vec4(mix(uM, uC, smoothstep(-20., 130., vP.y)*.85 + .1), 1.); ${TONE} }` }));
+      m.frustumCulled = false; this.islands.add(m);
+    };
+    mk(1900, 420, -2.5, -.35, 1.3, '#5b87a6'); mk(1500, 260, -2.0, -.7, 4.1, '#2f6472'); this.scene.add(this.islands);
+  }
+  buildBoard() {
+    const pos = [], ix = [], n = 28, m = 12, L = 1.86;
+    for (let i = 0; i <= n; i++) {
+      const f = i / n, z = (f - .5) * L;                        // -z = nose
+      const w = .255 * Math.pow(Math.sin(Math.PI * Math.pow(clamp(f * .93 + .012, 0, 1), .84)), .62) * (f > .93 ? .97 : 1);
+      const rock = .11 * Math.pow(1 - f, 4) + .035 * Math.pow(f, 5), th = .031 * Math.pow(Math.sin(Math.PI * clamp(f * .94 + .03)), .5);
+      for (let j = 0; j < m; j++) { const a = j / m * 2 * Math.PI; pos.push(Math.cos(a) * w, rock + Math.sin(a) * th - .03, z); }
+    }
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const a = i * m + j, b = i * m + (j + 1) % m; ix.push(a, b, a + m, b, b + m, a + m); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(ix); g.computeVertexNormals();
+    this.board = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: this.shared,
+      vertexShader: `varying vec3 vL, vN, vW; void main(){ vL = position; vN = normalize(mat3(modelMatrix)*normal); vec4 w = modelMatrix*vec4(position,1.); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
+      fragmentShader: `${SKY} varying vec3 vL, vN, vW; void main(){ vec3 N = normalize(vN), V = normalize(cameraPosition - vW); if (dot(N,V) < 0.) N = -N;
+        vec3 c = vec3(.93,.90,.82);
+        c = mix(vec3(.95,.30,.12), c, smoothstep(-.52,-.515, vL.z + abs(vL.x)*.7));
+        c = mix(c, vec3(.95,.90,.8), step(-.60, vL.z + abs(vL.x)*.7) * step(vL.z + abs(vL.x)*.7, -.565));
+        c = mix(c, vec3(.35,.22,.12), 1. - smoothstep(.0025,.004, abs(vL.x)));
+        c = mix(c, vec3(.10,.13,.15), step(.42, vL.z) * step(abs(vL.x), .15) * step(vL.z,.80));
+        c *= .5 + .65*max(dot(N,uSun),0.) + .15*N.y;
+        float F = .04 + .5*pow(1.-max(dot(N,V),0.),5.); c = mix(c, sky(reflect(-V,N)), F);
+        gl_FragColor = vec4(c,1.); ${TONE} }` }));
+    this.board.frustumCulled = false; this.scene.add(this.board);
+  }
+  buildSpray() {
+    const n = this.nSpray = 1500, g = new THREE.BufferGeometry();
+    this.sp = { p: new Float32Array(n * 3).fill(-99), v: new Float32Array(n * 3), l: new Float32Array(n * 2), i: 0 };
+    g.setAttribute('position', new THREE.BufferAttribute(this.sp.p, 3)); g.setAttribute('aL', new THREE.BufferAttribute(this.sp.l, 2));
+    this.uPix = { value: 500 };
+    this.spray = new THREE.Points(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { uPix: this.uPix },
+      vertexShader: `attribute vec2 aL; uniform float uPix; varying float vA; void main(){ vec4 p = modelViewMatrix*vec4(position,1.); gl_Position = projectionMatrix*p;
+        vA = aL.x * smoothstep(.15,.9,-p.z); gl_PointSize = clamp(aL.y*uPix*projectionMatrix[1][1]/max(-p.z,.1), 1., 90.); if (aL.x <= 0.) gl_Position = vec4(2.,2.,2.,1.); }`,
+      fragmentShader: `varying float vA; void main(){ float r = length(gl_PointCoord-.5); gl_FragColor = vec4(vec3(.95,.93,.9), vA*.65*smoothstep(.5,.05,r)); \n#include <colorspace_fragment>\n }` }));
+    this.spray.frustumCulled = false; this.spray.renderOrder = 5; this.scene.add(this.spray);
+  }
+  drop(x, y, z, vx, vy, vz, size, life) {
+    const s = this.sp, i = s.i; s.i = (i + 1) % this.nSpray;
+    s.p.set([x, y, z], i * 3); s.v.set([vx, vy, vz], i * 3); s.l[i * 2] = life; s.l[i * 2 + 1] = size;
+  }
+  updateSpray(dt, sim) {
+    const s = this.sp, R = () => Math.random() - .5;
+    for (let i = 0; i < this.nSpray; i++) if (s.l[i * 2] > 0) {
+      s.l[i * 2] -= dt * .9; s.v[i * 3 + 1] -= 6 * dt;
+      for (let k = 0; k < 3; k++) s.p[i * 3 + k] += s.v[i * 3 + k] * dt;
+      if (s.p[i * 3 + 1] < -.1) s.l[i * 2] = 0;
+    }
+    if (sim && sim.D > -30) {
+      const w = sim.wave, sg = this.sign, c = {}, q = {}, near = Math.abs(sim.D) < 25;
+      const put = (x, u, y, vu, vy, size, life) => this.drop(-sg * (sim.S + u), y, -(sim.d + sim.D - x) , -sg * (w.c + vu), vy, 0, size, life);
+      const cnt = near ? 1 : .5;
+      for (let i = 0; i < 5 * cnt; i++) { const x = -1.5 + Math.random() * 4; w.column(x, c); w.point(.7, c, q); put(x, q.u + R() * .3, q.y + R() * .2, R() * 2 - 1, R() * 2 + .8, .02 + Math.random() * .05, .6 + Math.random() * .5); }
+      for (let i = 0; i < 6 * cnt; i++) { const x = 2 + Math.random() * 12; put(x, w.uc + w.a * .8 + R() * 1.2, .15, R() * 3 + .8, 1.5 + Math.random() * 3.2, .05 + Math.random() * .12, .6 + Math.random() * .5); }
+      for (let i = 0; i < 6 * cnt; i++) { const x = w.tubeLen + .5 + Math.random() * 3; put(x, w.uc + R() * w.a * 1.5, w.yc * Math.random() * 1.6, R() * 2, R() * 3 + 1, .08 + Math.random() * .16, .4 + Math.random() * .4); }
+    }
+    this.spray.geometry.attributes.position.needsUpdate = this.spray.geometry.attributes.aL.needsUpdate = true;
+  }
+  spit(sim) { // compressed air and mist blown out of the barrel
+    const w = sim.wave; for (let i = 0; i < 420; i++) { const a = Math.random() * 6.28, r = Math.sqrt(Math.random()) * .8;
+      this.drop(-this.sign * (sim.S + w.uc + Math.cos(a) * r * w.a), w.yc + Math.sin(a) * r * w.b, -(sim.d + sim.D - 5 - Math.random() * 3), -this.sign * w.c, Math.random() * 2, -(w.peel + 6 + Math.random() * 9), .06 + Math.random() * .2, .6 + Math.random() * .7); }
+  }
+  buildVeil() { // comfort vignette + underwater fade, worn around the head
+    this.veil = new THREE.Mesh(new THREE.SphereGeometry(.3, 24, 16), new THREE.ShaderMaterial({ side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false,
+      uniforms: { uV: { value: 0 }, uF: { value: 0 }, uC: { value: new THREE.Color('#0a4a58') } },
+      vertexShader: `varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+      fragmentShader: `uniform float uV, uF; uniform vec3 uC; varying vec3 vP; void main(){ float a = acos(clamp(-normalize(vP).z,-1.,1.)); float v = uV*smoothstep(.42,.80,a); gl_FragColor = vec4(uC*mix(.12,1.,uF), max(v,uF));\n#include <colorspace_fragment>\n }` }));
+    this.veil.frustumCulled = false; this.veil.renderOrder = 100;
+  }
+  setSide(sign) { this.sign = sign; this.uniforms.SGN.value = -sign; this.shared.uSun.value.set(-0.62 * sign, 0.42, -0.66).normalize(); this.islands.scale.x = sign; }
+  follow(pos, t) { this.sky.position.set(pos.x, 0, pos.z); this.islands.position.set(pos.x * .94, 0, pos.z * .94); this.sea.position.x = pos.x; this.sea.position.z = pos.z; this.shared.uTime.value = t % 1000; }
+}

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tube Trainer</title>
+<meta name="claude:search" content="Tube Trainer is a first-person surfing simulator for Apple Vision Pro. Read the wave, paddle at the right moment, get to your feet and hold your line inside a breaking barrel. Runs as an immersive hand-tracked WebXR experience in Safari, with an on-screen preview for keyboard or touch. Also: surf VR game, barrel riding practice.">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#04384f;color:#fff6ea;font:17px/1.45 ui-rounded,"SF Pro Rounded",system-ui,sans-serif}
+canvas{position:fixed;inset:0;display:block;cursor:grab}
+main{position:fixed;inset:auto 0 0 0;padding:140px max(24px,5vw) max(28px,5vh);background:linear-gradient(transparent,#042a38e0 55%)}
+h1{font-size:clamp(44px,8vw,92px);line-height:.95;margin:0 0 12px;font-weight:800;letter-spacing:-.03em}
+p{margin:0;max-width:34em}#note{margin-top:14px;font-size:15px;color:#cfe9e4}
+nav{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
+button{font:inherit;font-weight:700;color:#fff6ea;background:#ffffff26;border:0;border-radius:999px;padding:16px 28px;min-height:52px;cursor:pointer}
+.main{background:#d93d10;font-size:20px}button:hover{filter:brightness(1.12)}button:focus-visible{outline:3px solid #fff6ea;outline-offset:3px}button:disabled{opacity:.6}
+.in main{display:none}[hidden]{display:none!important}
+#keys{position:fixed;left:0;right:0;bottom:16px;margin:auto;width:fit-content;max-width:94vw;background:#042a38cc;border-radius:18px;padding:10px 18px;font-size:15px;pointer-events:none}
+</style></head><body>
+<main><h1>Tube Trainer</h1><p>Read the wave behind you, paddle at the right moment, get up, and hold your line inside the barrel.</p>
+<nav><button id="xr" class="main" hidden>Enter the water</button><button id="flat">Preview on this screen</button></nav><p id="note"></p></main>
+<div id="keys" hidden>Space or tap: paddle stroke. Enter: stand up. Riding: arrows steer and speed up, S stalls, C crouches. Hold Q to look back. Touch: drag to steer.</div>
+<script type="module">/*BUNDLE*/</script></body></html>

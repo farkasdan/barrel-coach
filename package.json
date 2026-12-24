@@ -1,0 +1,22 @@
+{
+  "name": "tube-trainer",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "test": "node --test test/sim.test.mjs",
+    "build": "node build.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "iwer": "^2.10.0",
+    "three": "^0.188.0"
+  },
+  "type": "module"
+}
