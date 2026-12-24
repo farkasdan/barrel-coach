@@ -14,41 +14,40 @@ const ROWS = (() => {
   return Float32Array.from(r);
 })();
 
-// Tileable noise: R height, GB slope, A lacy foam cells.
+// Tileable noise: R height, GB slope, A foam (bubbles and holes at several scales).
 function noiseTexture() {
-  const N = 256, h = new Float32Array(N * N), cell = new Float32Array(N * N);
+  const N = 512, h = new Float32Array(N * N), foam = new Float32Array(N * N);
   let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
-  for (const [f, a] of [[4, .5], [8, .27], [16, .15], [32, .09], [64, .05]]) {
-    const g = Float32Array.from({ length: f * f }, rnd);
+  for (const [f, a] of [[4, .42], [8, .25], [16, .15], [32, .09], [64, .055], [128, .035]]) {
+    const g = Float32Array.from({ length: f * f }, rnd), ease = v => v * v * v * (v * (v * 6 - 15) + 10);
+    for (let y = 0; y < N; y++) {
+      const Y = y * f / N, j = Y | 0, v = ease(Y - j), j0 = j * f, j1 = (j + 1) % f * f;
+      for (let x = 0; x < N; x++) { const X = x * f / N, i = X | 0, i1 = (i + 1) % f, u = ease(X - i); h[y * N + x] += a * ((g[j0 + i] * (1 - u) + g[j0 + i1] * u) * (1 - v) + (g[j1 + i] * (1 - u) + g[j1 + i1] * u) * v); }
+    }
+  }
+  const at = (x, y) => h[(y & N - 1) * N + (x & N - 1)];
+  for (const [K, amp] of [[11, .42], [27, .33], [60, .25]]) {
+    const px = Float32Array.from({ length: K * K }, rnd), py = Float32Array.from({ length: K * K }, rnd), R = N / K;
     for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-      const X = x * f / N, Y = y * f / N, i = X | 0, j = Y | 0; let u = X - i, v = Y - j; u = u * u * (3 - 2 * u); v = v * v * (3 - 2 * v);
-      const G = (p, q) => g[(q % f) * f + p % f];
-      h[y * N + x] += a * ((G(i, j) * (1 - u) + G(i + 1, j) * u) * (1 - v) + (G(i, j + 1) * (1 - u) + G(i + 1, j + 1) * u) * v);
+      const wx = x + (at(x * 2, y * 2) - .5) * R * 1.3, wy = y + (at(x * 2 + 99, y * 2 + 37) - .5) * R * 1.3, cx = Math.floor(wx / R), cy = Math.floor(wy / R); let a = 1e9, b = 1e9;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+        const k = ((cy + j + K) % K) * K + (cx + i + K) % K, dx = (cx + i + px[k]) * R - wx, dy = (cy + j + py[k]) * R - wy, d = dx * dx + dy * dy;
+        if (d < a) { b = a; a = d; } else if (d < b) b = d;
+      }
+      foam[y * N + x] += amp * (1 - clamp((Math.sqrt(b) - Math.sqrt(a)) / (R * .62)));
     }
   }
-  const K = 12, pts = Array.from({ length: K * K }, (_, i) => [(i % K + rnd()) * N / K, ((i / K | 0) + rnd()) * N / K]);
+  const d = new Uint8Array(N * N * 4);
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    let a = 1e9, b = 1e9; const cx = x * K / N | 0, cy = y * K / N | 0;
-    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
-      const p = pts[((cy + j + K) % K) * K + (cx + i + K) % K];
-      let dx = Math.abs(p[0] - x), dy = Math.abs(p[1] - y); dx = Math.min(dx, N - dx); dy = Math.min(dy, N - dy);
-      const d = Math.hypot(dx, dy); if (d < a) { b = a; a = d; } else if (d < b) b = d;
-    }
-    cell[y * N + x] = clamp(1 - (b - a) / 9);
-  }
-  const d = new Uint8Array(N * N * 4), at = (x, y) => h[((y + N) % N) * N + (x + N) % N];
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const i = (y * N + x) * 4;
-    d[i] = clamp((at(x, y) - .2) * 1.6) * 255;
-    d[i + 1] = clamp(.5 + (at(x + 1, y) - at(x - 1, y)) * 5) * 255; d[i + 2] = clamp(.5 + (at(x, y + 1) - at(x, y - 1)) * 5) * 255;
-    d[i + 3] = clamp(cell[y * N + x] * .75 + (at(x, y) - .3) * .5) * 255;
+    const i = (y * N + x) * 4; d[i] = clamp((at(x, y) - .22) * 1.8) * 255; d[i + 3] = clamp(foam[y * N + x]) * 255;
+    d[i + 1] = clamp(.5 + (at(x + 1, y) - at(x - 1, y)) * 7) * 255; d[i + 2] = clamp(.5 + (at(x, y + 1) - at(x, y - 1)) * 7) * 255;
   }
   const t = new THREE.DataTexture(d, N, N); t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = 8; t.needsUpdate = true;
   return t;
 }
 
-const SKY = /* glsl */`
+export const SKY = /* glsl */`
 uniform vec3 uSun; uniform vec3 uHorizon; uniform vec3 uZenith; uniform sampler2D uNoise;
 vec3 sky(vec3 d){
   float h = max(d.y, 0.0);
@@ -57,7 +56,7 @@ vec3 sky(vec3 d){
   c += vec3(1.0, .62, .3) * (pow(s, 6.0) * .28 + pow(s, 60.0) * .5);
   return c;
 }`;
-const TONE = `gl_FragColor.rgb = 1.0 - exp(-gl_FragColor.rgb * 1.35);\n#include <colorspace_fragment>`;
+export const TONE = `gl_FragColor.rgb = 1.0 - exp(-gl_FragColor.rgb * 1.35);\n#include <colorspace_fragment>`;
 
 export class Scenery {
   constructor(scene) {
@@ -83,7 +82,7 @@ export class Scenery {
   }
   buildWater() {
     this.uniforms = { ...this.shared, SGN: { value: -1 },
-      uDeep: { value: new THREE.Color('#04384f') }, uTeal: { value: new THREE.Color('#0d8a8c') }, uGlowC: { value: new THREE.Color('#3fd0b4') } };
+      uDeep: { value: new THREE.Color('#032a36') }, uTeal: { value: new THREE.Color('#0a5c60') }, uGlowC: { value: new THREE.Color('#4db894') } };
     const mat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide, uniforms: this.uniforms,
       vertexShader: /* glsl */`
@@ -99,37 +98,43 @@ export class Scenery {
         uniform float uTime; uniform vec3 uDeep, uTeal, uGlowC; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM;
         // vM: foam, glow (thin lip), inside barrel, face height
         void main(){
-          float dist = distance(cameraPosition, vP);
-          vec3 V = (cameraPosition - vP) / dist;
-          vec3 N0 = normalize(vN);
-          float t = uTime;
-          vec4 a = texture2D(uNoise, vT * .125 + vec2(t*.012, t*.02));
-          vec4 b = texture2D(uNoise, vT * .5 - vec2(t*.03, t*.017));
-          vec4 st = texture2D(uNoise, vT * vec2(1.0,.0625) + vec2(0., t*.02));     // water drawn up the face
-          float face = vM.w;
-          vec2 g = (a.gb - .5) * .9 + (b.gb - .5) * .55 * exp(-dist*.02);
-          g.x += (st.g - .5) * 1.1 * face;
+          float dist = distance(cameraPosition, vP), t = uTime, face = vM.w;
+          vec3 V = (cameraPosition - vP) / dist, N0 = normalize(vN);
+          // Ripples: broad texture, fine chop, and long ribs where water is drawn up the face.
+          vec4 a = texture2D(uNoise, vT*.0625 + vec2(t*.006, t*.010));
+          vec4 b = texture2D(uNoise, vT*.28125 - vec2(t*.021, t*.013));
+          vec4 e = texture2D(uNoise, vT*1.125 + vec2(t*.05,-t*.04));
+          vec4 r1 = texture2D(uNoise, vec2(vT.x*.5 + (a.r-.5)*.10, vT.y*.03125 + t*.012));
+          vec4 r2 = texture2D(uNoise, vec2(vT.x*1.625 + (b.r-.5)*.08, vT.y*.0625 + t*.02));
+          float fine = exp(-dist*.05), calm = mix(1., .42, face);
+          vec2 g = ((a.gb-.5)*1.0 + (b.gb-.5)*.95 + (e.gb-.5)*.55*fine) * calm;
+          g.x += ((r1.g-.5)*.95 + (r2.g-.5)*.60*fine) * face;
           vec3 T1 = normalize(cross(abs(N0.z) > .95 ? vec3(0.,1.,0.) : vec3(0.,0.,1.), N0)), T2 = cross(N0, T1);
-          vec3 N = normalize(N0 + (T2 * g.x + T1 * g.y) * .85 / (1. + dist*.012));
-          float nv = clamp(abs(dot(N, V)), 0., 1.);
-          float F = .02 + .98 * pow(1. - nv, 5.);
-          vec3 R = reflect(-V, N); 
-          float open = smoothstep(-.1, .75, -R.z);
-          vec3 inside = mix(uDeep, uTeal, .55 + .45*R.y) * .8;
-          vec3 refl = sky(vec3(R.x, abs(R.y), R.z));
-          refl = mix(refl, mix(inside, refl, open), vM.z);
-          float through = pow(max(dot(-V, uSun), 0.), 3.);
-          vec3 body = mix(uDeep, uTeal, clamp(face*.75 + .18*a.r + .1, 0., 1.));
-          float lines = smoothstep(.25,.75,st.r); body *= .62 + .62*lines*face + .25*a.r; body = mix(body, uDeep*1.1, (1.-vM.y)*vM.z*.35);
-          body += uGlowC * vM.y * (.05 + .30*lines + .10*a.r + .75*through);
-          vec3 c = mix(body, refl, F * (1. - .45*vM.z));
-          vec3 Hh = normalize(uSun + V);
-          c += vec3(1.,.8,.55) * pow(max(dot(N, Hh), 0.), 180.) * 2.2 * (1. - vM.z*.8);
-          float lace = texture2D(uNoise, vT*.25 + g*.03).a * .6 + texture2D(uNoise, vT*vec2(.75,.5) + g*.05).a * .4;
-          float f = smoothstep(1.02 - vM.x, 1.32 - vM.x, lace + .22*vM.x);
-          vec3 foam = mix(vec3(.50,.72,.80), vec3(1.15,1.08,1.0), clamp(.35 + .5*lace + .35*dot(N, uSun), 0., 1.));
-          foam *= mix(1., .72, vM.z);
-          c = mix(c, foam, f * .95);
+          vec3 N = normalize(N0 + (T2*g.x + T1*g.y) / (1. + dist*.012));
+          float nv = clamp(abs(dot(N, V)), 0., 1.), F = .02 + .98*pow(1.-nv, 5.);
+          vec3 R = reflect(-V, N);
+          // Light through water: thin near the lip, dense at the foot of the wall. Red is absorbed first.
+          float thick = mix(2.6, .22, vM.y) * (1. + (r1.r-.5)*.9*face + (b.r-.5)*.35) / (.45 + .55*nv);
+          vec3 trans = exp(-vec3(1.55,.42,.56)*max(thick,.05));
+          float toward = max(dot(-V, uSun), 0.), lit = .30 + .55*max(dot(N0,-uSun),0.) + 1.1*pow(toward,4.);
+          vec3 body = mix(uDeep, uTeal, clamp(face*.55 + .35*a.r*b.r + .22*vM.y, 0., 1.)) * (.70 + .35*b.r + .30*max(N.y,0.));
+          body += trans * vec3(.92,1.,.90) * lit * vM.y * .85;
+          body += uGlowC * face * (1.-vM.z) * .10 * (.5+r1.r);
+          float open = smoothstep(.45, 1., -R.z + R.y*.10) * .8;
+          vec3 wall = mix(uDeep*1.1, uTeal*1.15 + trans*.10, clamp(.5+.6*R.y,0.,1.));
+          vec3 sk = sky(vec3(R.x, abs(R.y), R.z)), refl = mix(sk, mix(wall, sk*vec3(.72,.92,.95), open), vM.z);
+          vec3 c = mix(body, refl, clamp(F + .035*face, 0., 1.));
+          c += vec3(1.,.84,.62) * pow(max(dot(N, normalize(uSun+V)), 0.), 260.) * 3.0 * (1.-vM.z*.75);
+          // Foam: patches decide where, bubbles decide the edge.
+          vec2 fuv = vT + g*.10;
+          float patches = texture2D(uNoise, vec2(fuv.x*.34375, fuv.y*mix(.25,.09375,face)) + .37).r;
+          float cells = texture2D(uNoise, fuv*vec2(.40625, mix(.40625,.21875,face))).a, bub = texture2D(uNoise, fuv*1.375).a;
+          float amt = vM.x, dens = amt*1.55 - .62 + .13*face*vM.z + (patches-.5)*1.15, lace = cells*.68 + bub*.32*fine + .16*(1.-fine);
+          float f = max(smoothstep(1.02, 1.38, dens + lace), smoothstep(.72, 1.15, amt + (bub-.5)*.35));
+          float fl = .50 + .42*max(dot(normalize(N0 + (T2*(bub-.5) + T1*(cells-.5))*.9), uSun), 0.) + .26*bub;
+          vec3 foam = mix(vec3(.40,.60,.66), vec3(1.12,1.06,.98), clamp(fl,0.,1.)) * mix(1., .66, vM.z) + trans*vM.y*.25;
+          c = mix(c, uTeal*1.6 + .06, clamp(f*1.6,0.,1.)*(1.-f)*.5);   // aerated water around it
+          c = mix(c, foam, f*.93);
           vec3 vd = -V; vec3 hz = sky(normalize(vec3(vd.x, .015, vd.z)));
           c = mix(c, hz, 1. - exp(-pow(dist * .0016, 1.4)));
           gl_FragColor = vec4(c, 1.); ${TONE} }`,
@@ -157,8 +162,11 @@ export class Scenery {
       for (let j = 0; j < nr; j++, v++) {
         const p = ROWS[j]; w.point(p, col, q);
         if (j) arc += Math.hypot(q.u - pu, q.y - py); pu = q.u; py = q.y;
-        let y = q.y;
-        let foam = .10 + .16 * col.m, glow = 0, ins = 0;
+        let y = q.y, uo = 0; const zw = sim.d - COLS[i];
+        if (p > .56 && p < .80) { // the lip is never a clean edge
+          const e = 1 - Math.abs(p - .7) / (p < .7 ? .14 : .10), r = (Math.sin(zw * 2.1) * .5 + Math.sin(zw * 4.7 + 1) * .3 + Math.sin(zw * 9.3 + sim.t * 2) * .2) * e * e * col.m * w.H * .045; y -= r; uo = r * .7;
+        }
+        let foam = .06 + .20 * col.m, glow = 0, ins = 0;
         const face = clamp((p - .29) / .04) * clamp((.86 - p) / .1) * (.6 + .4 * col.sig) * clamp(q.y / w.H * 2 + .3);
         if (p >= .3 && p <= .7) {
           const k = (p - .3) / .4;
@@ -177,7 +185,7 @@ export class Scenery {
           y += col.kap * .35 * Math.sin(x * 1.9 + j * .8 + sim.t * 5) * Math.sin(j * .53 - sim.t * 3.1) * smooth(9, 3, Math.abs(q.u - 2)) * fade; glow *= 1 - col.kap;
         }
         const a = v * 3, b = v * 2, c = v * 4;
-        P[a] = -sg * (sim.S + q.u); P[a + 1] = y; P[a + 2] = z;
+        P[a] = -sg * (sim.S + q.u + uo); P[a + 1] = y; P[a + 2] = z;
         T[b] = dm - COLS[i]; T[b + 1] = Sm - arc;
         M[c] = foam; M[c + 1] = glow; M[c + 2] = ins; M[c + 3] = face;
       }
@@ -211,29 +219,63 @@ export class Scenery {
     };
     mk(1900, 420, -2.5, -.35, 1.3, '#5b87a6'); mk(1500, 260, -2.0, -.7, 4.1, '#2f6472'); this.scene.add(this.islands);
   }
-  buildBoard() {
-    const pos = [], ix = [], n = 28, m = 12, L = 1.86;
+  buildBoard() { // a 6'1" squash-tail shortboard. -z = nose
+    const pos = [], ix = [], n = 72, m = 32, L = 1.86;
+    const curve = (pts, f) => {
+      let i = 0; while (i < pts.length - 2 && f > pts[i + 1][0]) i++;
+      const P = k => pts[clamp(k, 0, pts.length - 1)], [x0, y0] = P(i - 1), [x1, y1] = P(i), [x2, y2] = P(i + 1), [x3, y3] = P(i + 2), h = x2 - x1, t = clamp((f - x1) / h), t2 = t * t, t3 = t2 * t;
+      return (2 * t3 - 3 * t2 + 1) * y1 + (t3 - 2 * t2 + t) * (y2 - y0) / (x2 - x0) * h + (3 * t2 - 2 * t3) * y2 + (t3 - t2) * (y3 - y1) / (x3 - x1) * h;
+    };
+    const wide = [[0, .003], [.015, .022], [.05, .058], [.11, .103], [.2, .152], [.33, .205], [.47, .238], [.6, .240], [.74, .218], [.86, .178], [.95, .134], [.985, .112], [1, .085]];
+    const thk = [[0, .003], [.05, .011], [.2, .023], [.45, .031], [.65, .030], [.85, .019], [.97, .009], [1, .005]];
     for (let i = 0; i <= n; i++) {
-      const f = i / n, z = (f - .5) * L;                        // -z = nose
-      const w = .255 * Math.pow(Math.sin(Math.PI * Math.pow(clamp(f * .93 + .012, 0, 1), .84)), .62) * (f > .93 ? .97 : 1);
-      const rock = .11 * Math.pow(1 - f, 4) + .035 * Math.pow(f, 5), th = .031 * Math.pow(Math.sin(Math.PI * clamp(f * .94 + .03)), .5);
-      for (let j = 0; j < m; j++) { const a = j / m * 2 * Math.PI; pos.push(Math.cos(a) * w, rock + Math.sin(a) * th - .03, z); }
+      const f = .5 - .5 * Math.cos(Math.PI * i / n), z = (f - .5) * L, w = curve(wide, f), th = curve(thk, f), rock = .125 * Math.pow(1 - f, 3.4) + .05 * Math.pow(f, 4);
+      for (let j = 0; j < m; j++) {
+        const a = j / m * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a), x = Math.sign(c) * Math.pow(Math.abs(c), .72) * w; let y = Math.sign(s) * Math.pow(Math.abs(s), s > 0 ? 1.15 : .8) * th * (s > 0 ? 1 : .9);
+        if (s > 0) y += .030 * smooth(.80, .845, z) * smooth(.875, .862, z) * smooth(.12, .09, Math.abs(x)) + .004 * smooth(.50, .505, z) * smooth(.875, .87, z) * smooth(.150, .146, Math.abs(x));
+        pos.push(x, rock + y - .03, z);
+      }
     }
     for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) { const a = i * m + j, b = i * m + (j + 1) % m; ix.push(a, b, a + m, b, b + m, a + m); }
+    const cap = pos.length / 3; pos.push(0, .02, L / 2 + .002); for (let j = 0; j < m; j++) ix.push(n * m + j, n * m + (j + 1) % m, cap);
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(ix); g.computeVertexNormals();
-    this.board = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: this.shared,
-      vertexShader: `varying vec3 vL, vN, vW; void main(){ vL = position; vN = normalize(mat3(modelMatrix)*normal); vec4 w = modelMatrix*vec4(position,1.); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
-      fragmentShader: `${SKY} varying vec3 vL, vN, vW; void main(){ vec3 N = normalize(vN), V = normalize(cameraPosition - vW); if (dot(N,V) < 0.) N = -N;
-        vec3 c = vec3(.93,.90,.82);
-        c = mix(vec3(.95,.30,.12), c, smoothstep(-.52,-.515, vL.z + abs(vL.x)*.7));
-        c = mix(c, vec3(.95,.90,.8), step(-.60, vL.z + abs(vL.x)*.7) * step(vL.z + abs(vL.x)*.7, -.565));
-        c = mix(c, vec3(.35,.22,.12), 1. - smoothstep(.0025,.004, abs(vL.x)));
-        c = mix(c, vec3(.10,.13,.15), step(.42, vL.z) * step(abs(vL.x), .15) * step(vL.z,.80));
-        c *= .5 + .65*max(dot(N,uSun),0.) + .15*N.y;
-        float F = .04 + .5*pow(1.-max(dot(N,V),0.),5.); c = mix(c, sky(reflect(-V,N)), F);
-        gl_FragColor = vec4(c,1.); ${TONE} }` }));
+    this.cover = { value: 0 };
+    this.board = new THREE.Mesh(g, new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { ...this.shared, uCover: this.cover, uUp: { value: Math.sign(g.attributes.normal.getY(20 * m + 8)) } },
+      vertexShader: `varying vec3 vL, vN, vW, vX, vZ, vLN; void main(){ vL = position; vLN = normal; mat3 M = mat3(modelMatrix); vN = normalize(M*normal); vX = M[0]; vZ = M[2]; vec4 w = modelMatrix*vec4(position,1.); vW = w.xyz; gl_Position = projectionMatrix*viewMatrix*w; }`,
+      fragmentShader: `${SKY} uniform float uCover, uUp; varying vec3 vL, vN, vW, vX, vZ, vLN;
+        float band(float a, float b, float x, float e){ return smoothstep(a-e,a+e,x)*(1.-smoothstep(b-e,b+e,x)); }
+        void main(){ vec3 N = normalize(vN), V = normalize(cameraPosition - vW); if (dot(N,V) < 0.) N = -N;
+          vec2 p = vL.xz; float ax = abs(p.x), e = max(fwidth(p.x) + fwidth(p.y), .0006), top = smoothstep(.05,.3,vLN.y*uUp);
+          vec4 n1 = texture2D(uNoise, p*1.7), n2 = texture2D(uNoise, p*9.), n3 = texture2D(uNoise, p*3.1 + .4), n4 = texture2D(uNoise, p*5.2);
+          // foam blank under glass: warm white, a little sun-yellowed
+          vec3 c = mix(vec3(.90,.885,.84), vec3(.86,.80,.66), n1.r*.45);
+          // airbrushed nose fading out, with a fine pinline
+          float nose = p.y + ax*.35; vec3 spray = mix(vec3(.74,.10,.035), vec3(.93,.36,.07), smoothstep(-.92,-.42,nose + (n2.r-.5)*.03));
+          c = mix(spray, c, smoothstep(-.60,-.34, nose + (n2.r-.5)*.05));
+          c = mix(c, vec3(.06,.12,.16), band(-.325,-.319,nose,e) * .85);
+          // stringer: a thin strip of wood
+          float wood = 1.-smoothstep(.0018, .0018+e*1.4, ax); c = mix(c, vec3(.36,.20,.095)*(.7+.7*texture2D(uNoise, vec2(p.x*30., p.y*.8)).r), wood);
+          // wax: rubbed-on bumps, thicker underfoot, scuffed off toward the rails
+          float zone = band(-.44,.47,p.y,.10) * (1.-smoothstep(.10,.215,ax + (n1.r-.5)*.09)) * top;
+          float bump = smoothstep(.35,.80,n4.a*.6 + n2.a*.4), wax = zone * smoothstep(.18,.55, n3.r*.55 + bump*.6);
+          c = mix(c, vec3(.93,.925,.90), wax*.62); vec2 slope = (n4.gb - .5)*1.5 + (n2.gb-.5)*1.4;
+          // tail pad: grooved EVA with a kick
+          float pad = band(.50,.868,p.y,e) * (1.-smoothstep(.146,.146+e,ax)) * top * (1.-(1.-smoothstep(.0035,.0035+e,ax))) * (1.-band(.615,.620,p.y,e));
+          float far = clamp(e*300.,0.,1.), gx = mix(.5+.5*cos(p.x*785.), .5, far);
+          c = mix(c, vec3(.030,.034,.038)*(.6+.8*gx) + vec3(.45,.10,.02)*band(.60,.607,p.y+ax*.12,e)*.8, pad);
+          float plug = length(p - vec2(0.,.892)); c = mix(c, vec3(.03), (1.-smoothstep(.012,.012+e,plug))*top); c = mix(c, vec3(.75), band(.0125,.015,plug,e*.7)*top);
+          float matte = clamp(wax*.9 + pad, 0., 1.); vec3 X = normalize(vX), Z = normalize(vZ);
+          N = normalize(N + (X*slope.x + Z*slope.y)*(wax*.42) + (X*(n1.g-.5)+Z*(n1.b-.5))*.05 - X*sin(p.x*785.)*pad*.35*(1.-far));
+          // beads of water on the glass
+          float drop = smoothstep(.60,.66,texture2D(uNoise, p*3.7+.13).r*.6 + n2.r*.4) * (1.-pad); N = normalize(N + (X*(n2.g-.5) + Z*(n2.b-.5))*drop*1.6);
+          vec3 tube = vec3(.10,.36,.34), amb = mix(vec3(.50,.52,.56), tube*1.15, uCover*.8), key = vec3(1.05,.88,.68) * mix(1., .22, uCover);
+          vec3 col = c * (amb*(.62+.38*N.y) + key*max(dot(N,uSun),0.));
+          float F = .04 + .80*pow(1.-max(dot(N,V),0.),5.); vec3 R = reflect(-V,N), sk = sky(vec3(R.x,abs(R.y),R.z)), env = mix(sk, mix(tube, sk, smoothstep(.1,.8,-R.z)), uCover);
+          col = mix(col, env, F*(1.-matte*.88)); col += key * pow(max(dot(N,normalize(uSun+V)),0.), mix(420.,18.,matte)) * mix(2.6,.07,matte);
+          gl_FragColor = vec4(col,1.); ${TONE} }` }));
     this.board.frustumCulled = false; this.scene.add(this.board);
   }
+  setCover(v) { this.cover.value += (v - this.cover.value) * .1; }
   buildSpray() {
     const n = this.nSpray = 1500, g = new THREE.BufferGeometry();
     this.sp = { p: new Float32Array(n * 3).fill(-99), v: new Float32Array(n * 3), l: new Float32Array(n * 2), i: 0 };

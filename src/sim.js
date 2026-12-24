@@ -94,6 +94,7 @@ export class Sim {
   ride(dt, i) {
     const w = this.wave, a = this.coach ? 1 : 0;
     this.rideT += dt; this.wasRide = true;
+    if (this.mode === 'catch' && this.rideT > 2.4) return this.finish('win', 'You caught it', 'That is the timing. Do it a few more times, then try the full ride.');
     const T = this.rideT, k = this.seed, left = this.sectionT - T;
     // The curl runs at an uneven speed: this is what you are matching.
     const gust = Math.sin(T * 0.9 + k) * 0.6 + Math.sin(T * 1.7 + k * 2.3) * 0.4;

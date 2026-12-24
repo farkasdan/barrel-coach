@@ -23,7 +23,7 @@ await p.evaluate(({posture})=>{const L=dev.hands.left,R=dev.hands.right;[L,R].fo
    if(s.rideT>1.6){const f=Math.max(-1,Math.min(1,c)),l=Math.max(-1,Math.min(1,(.45-s.L)*5));D.position.set(t.neutral.x+sg*l*.15,hy,t.neutral.z-Math.max(0,f)*.2);
     const H=sg>0?R:L;const reach=c<-.3?.62:.25;H.position.set(t.neutral.x+sg*reach,hy-.35,.1)}else D.position.set(.3,hy,.3)}
  },15)},{posture});
-const wait=f=>p.waitForFunction(f,null,{timeout:22000,polling:50});
+const wait=f=>p.waitForFunction(f,null,{timeout:32000,polling:50});
 await wait(()=>__tube.s.state=='surf');if(mode!='tube'){await wait(()=>__tube.s.sim?.lift<2);await snap('paddle');await wait(()=>__tube.s.sim?.phase!='wait');console.log(await p.evaluate(()=>JSON.stringify([__tube.s.stance,__tube.s.sim.phase,__tube.s.sim.log,'peak power',Math.max(...hist)])))}
 await wait(()=>__tube.s.sim?.phase=='ride'||__tube.s.sim?.result);await wait(()=>__tube.s.sim?.tubeT>1||!__tube.s.sim||__tube.s.sim.result);await snap('tube');
 await wait(()=>!__tube.s.sim||__tube.s.sim.result);console.log(await p.evaluate(()=>{const s=__tube.s.sim;return JSON.stringify(s&&{r:s.result.kind,title:s.result.title,tube:s.tubeT,depth:s.maxDepth})}));

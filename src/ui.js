@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MODES } from './sim.js';
 import { SIZES } from './wave.js';
+import { LEVELS } from './coach.js';
 const F = '"SF Pro Rounded", ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif';
 const INK = '#0b2b36', SUN = '#ff5a2b', FOAM = '#fff6ea', SEA = '#0d6f78';
 
@@ -34,7 +35,7 @@ const HOW = {
 };
 export class Panel extends Board2D {
   constructor() { super(1200, 840, 1.55, 50); }
-  menu(o, best) {
+  menu(o, best, lv) {
     this.begin(); this.rr(0, 0, 1200, 840, 48, FOAM);
     this.text('Tube Trainer', 60, 100, 58, INK, 800);
     if (best) this.text(`Longest tube ${best.toFixed(1)} s`, 1140, 96, 28, SEA, 650, 'right');
@@ -43,8 +44,9 @@ export class Panel extends Board2D {
     this.wrap(HOW[o.mode], 250, 262, 26, 880, INK);
     row(330, 'Wave', 'size', Object.entries(SIZES).map(([k, v]) => [k, v.name]));
     row(424, 'Breaks', 'side', [['right', 'Right'], ['left', 'Left']]);
-    row(518, 'Coaching', 'coach', [['on', 'On, forgiving'], ['off', 'Off, real pace']]);
-    this.text(o.xr ? 'Pinch while looking at a button.' : 'Click or tap a button.', 60, 742, 26, SEA, 550);
+    row(518, 'Coaching', 'coach', [['auto', 'Fades as you learn'], ['full', 'Always full'], ['off', 'Off, real pace']]);
+    this.text(o.xr ? 'Pinch while looking at a button.' : 'Click or tap a button.', 60, 790, 24, SEA, 550);
+    if (o.coach === 'auto') { this.text(`Now: ${LEVELS[lv]}`, 250, 634, 26, SEA, 600); if (lv > 0) this.button('reset', 'Start coaching over', 60, 678, 330, 74); }
     this.button('go', 'Paddle out', 740, 672, 400, 110, false, true); this.end();
   }
   result(r, best, win) {
@@ -70,7 +72,11 @@ export class Panel extends Board2D {
 }
 export class Cue extends Board2D {
   constructor() { super(1100, 300, 1.15, 40); }
-  show(text, tone, meter) {
+  show(text, tone, meter, caption) {
+    if (caption) {
+      if (caption === this.key) return; this.key = caption; this.mesh.visible = true; this.begin(); this.rr(20, 40, 1060, 190, 48, 'rgba(8,38,48,.84)');
+      this.wrap(caption, 70, caption.length > 40 ? 118 : 152, 46, 970, FOAM, 650); return this.end();
+    }
     const key = text + tone + (meter ? Math.round(meter.v * 150) : ''); if (key === this.key) return; this.key = key;
     this.mesh.visible = !!(text || meter); this.begin();
     if (text) {

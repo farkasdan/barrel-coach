@@ -4,25 +4,31 @@ import { clamp, lerp, smooth } from './wave.js';
 import { Scenery } from './render.js';
 import { Sound } from './audio.js';
 import { Panel, Cue } from './ui.js';
+import { Wildlife } from './wildlife.js';
+import { cueFor, debrief, learn, level } from './coach.js';
 
 const $ = id => document.getElementById(id), V3 = THREE.Vector3;
 const store = { get() { try { return JSON.parse(localStorage.getItem('tube') || '{}'); } catch { return {}; } }, set(v) { try { localStorage.setItem('tube', JSON.stringify(v)); } catch { } } };
 const saved = store.get();
-const opt = { mode: 'full', size: 'medium', side: 'right', coach: 'on', ...saved.opt, xr: false }; let best = saved.best || 0;
-const save = () => store.set({ opt, best });
+const opt = { mode: 'full', size: 'medium', side: 'right', coach: 'auto', ...saved.opt, xr: false }; let best = saved.best || 0;
+if (opt.coach === 'on') opt.coach = 'auto';
+let xp = { catch: 0, tube: 0, ...saved.xp }, briefed = saved.briefed || {};
+const lvl = k => opt.coach === 'full' ? 0 : opt.coach === 'off' ? 3 : level(xp[k]);
+const shownLevel = () => opt.mode === 'full' ? Math.min(lvl('catch'), lvl('tube')) : lvl(opt.mode);
+const save = () => store.set({ opt, best, xp, briefed });
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local-floor');
 document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(78, 1, .05, 5000), rig = new THREE.Group();
 rig.add(camera); scene.add(rig);
-const world = new Scenery(scene), sound = new Sound(), panel = new Panel(), cue = new Cue();
+const world = new Scenery(scene), sound = new Sound(), panel = new Panel(), cue = new Cue(), wild = new Wildlife(scene, world, sound);
 camera.add(world.veil); scene.add(panel.mesh, cue.mesh);
 const resize = () => { if (renderer.xr.isPresenting) return; renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.fov = camera.aspect < 1 ? 92 : 78; camera.updateProjectionMatrix(); };
 addEventListener('resize', resize); resize();
 
 // ---------------------------------------------------------------- state
-let state = 'attract', stateT = 0, sim = null, win = null, now = 0;
+let readyLen = 5, saidT = -9, state = 'attract', stateT = 0, sim = null, win = null, now = 0;
 const head = { p: new V3(0, 1.2, 0), yaw: 0 }, neutral = { x: 0, z: 0, yaw: 0, y: 1.2 };
 let stance = 'seated', heading = 0, veilV = 0, fadeF = 0, popup = false, power = 0, stroke = 0, lastSay = '', headPopped = false;
 const keys = {}, look = { yaw: 0, pitch: 0 }, touch = { x: 0, y: 0, on: false };
@@ -33,50 +39,46 @@ function recentre() { neutral.x = head.p.x; neutral.z = head.p.z; neutral.y = he
 function openPanel(draw) {
   draw(); recentre(); panel.mesh.visible = true; cue.show('', '', null); cue.mesh.visible = false;
 }
-function menu() { sim = null; heading = 0; go('menu'); openPanel(() => panel.menu(opt, best)); }
+function menu() { sound.hush(); sim = null; heading = 0; go('menu'); openPanel(() => panel.menu(opt, best, shownLevel())); }
 function ready() {
   panel.mesh.visible = false; sim = null; power = 0; popup = false; headPopped = false; lastSay = ''; look.yaw = look.pitch = 0; heading = opt.mode === 'tube' ? 0 : PADDLE; go('ready');
-  world.setSide(opt.side === 'right' ? 1 : -1); win = opt.mode === 'tube' ? null : idealWindow(opt.size, opt.coach === 'on');
-  if (win) win = [Math.max(win[0], 1.4), Math.min(win[1], 4.6)];
+  world.setSide(opt.side === 'right' ? 1 : -1); win = opt.mode === 'tube' ? null : idealWindow(opt.size, opt.coach !== 'off');
+  sound.hush(); readyLen = 5; const kind = `${opt.mode === 'tube' ? 'tube_' : ''}${opt.xr ? 'xr' : 'flat'}`;
+  if (shownLevel() === 0 && !briefed[kind]) { const len = sound.say('brief_' + kind, true); if (len) { readyLen = Math.max(5, len + 2.5); briefed[kind] = 1; save(); } }
+  wild.reset(); if (win) win = [Math.max(win[0], 1.4), Math.min(win[1], 4.6)];
 }
 const PADDLE = 1.0; // radians between down-the-line and the paddling direction: an angled take-off
 function launch() {
   recentre(); stance = opt.xr ? (neutral.y < .95 ? 'lying' : neutral.y < 1.32 ? 'seated' : 'standing') : 'seated';
-  sim = new Sim({ mode: opt.mode, size: opt.size, coach: opt.coach === 'on' }); heading = opt.mode === 'tube' ? 0 : PADDLE; go('surf');
+  sim = new Sim({ mode: opt.mode, size: opt.size, coach: opt.coach !== 'off' }); heading = opt.mode === 'tube' ? 0 : PADDLE; go('surf');
 }
 function press(id) {
   if (!id) return; sound.start(); sound.tone(660, .08, .1);
   if (id === 'go') return ready(); if (id === 'menu') return menu();
-  const [k, v] = id.split(':'); opt[k] = v; save(); panel.menu(opt, best);
+  if (id === 'reset') { xp = { catch: 0, tube: 0 }; briefed = {}; save(); return panel.menu(opt, best, shownLevel()); }
+  const [k, v] = id.split(':'); opt[k] = v; save(); panel.menu(opt, best, shownLevel());
 }
 
 // ---------------------------------------------------------------- coaching
-function coachCue() {
-  const s = sim, on = s.coach, L = s.log;
-  if (s.phase === 'wait') {
-    const m = on && win ? { v: clamp(1 - s.lift / 11), a: 1 - win[1] / 11, b: 1 - win[0] / 11, l: 'wave coming', r: 'lifts you' } : null;
-    if (!on) return ['', '', null];
-    if (s.lift > win[1] + 2.5) return ['Look back at the wave', '', m, 'Look back. Read the wave.'];
-    if (s.lift > Math.min(win[1], 3.8)) return ['Wait for it', '', m, 'Wait.'];
-    if (s.lift > .3) return power < .45 ? ['Paddle!', 'go', m, 'Paddle!'] : ['Long strokes', 'good', m];
-    return ['Dig! Two more!', 'go', m, 'Dig!'];
+const URGENT = new Set(['paddle', 'dig', 'up', 'stall', 'deep', 'high', 'bottom', 'crouch', 'exit']);
+function coach() {
+  const s = sim, c = cueFor(s, { catchLv: lvl('catch'), tubeLv: lvl('tube'), xr: opt.xr, lying: stance === 'lying', power, win });
+  let m = null;
+  if (c.meter === 'wave' && win) m = { v: clamp(1 - s.lift / 11), a: 1 - win[1] / 11, b: 1 - win[0] / 11, l: 'wave coming', r: 'lifts you' };
+  if (c.meter === 'depth') m = { v: 1 - clamp((s.D + 6) / 16), a: 1 - (6.3 + 6) / 16, b: 1 - (1.6 + 6) / 16, l: 'foam ball', r: 'open face' };
+  cue.show(c.text, c.tone, m); if (!c.voice) return;
+  const urgent = URGENT.has(c.voice), again = urgent && now - saidT > 4.5;
+  if ((c.voice !== lastSay || again) && sound.say(c.voice, urgent && now - saidT > .8)) { lastSay = c.voice; saidT = now; }
+}
+// After each wave: one spoken note, then adjust how much help the next one gets.
+function review(r) {
+  const before = shownLevel(), caught = r.log.popD != null;
+  if (opt.coach === 'auto') {
+    if (opt.mode !== 'tube') xp.catch = learn(xp.catch, caught);
+    if (opt.mode === 'tube' || (opt.mode === 'full' && caught)) xp.tube = learn(xp.tube, r.kind === 'win');
   }
-  if (s.phase === 'caught') return [opt.xr ? (stance === 'lying' ? 'Up! Get to your feet' : 'Up! Pinch both hands') : 'Up! Press Enter', 'go', null, 'Up!'];
-  if (s.phase === 'ride') {
-    const v = clamp((s.D + 6) / 16), m = { v: 1 - v, a: 1 - (6.3 + 6) / 16, b: 1 - (1.6 + 6) / 16, l: 'foam ball', r: 'open face' };
-    const left = s.sectionT - s.rideT;
-    if (left < 3) return ['Drive for the exit!', 'go', m, 'Exit! Drive!'];
-    if (!on) return ['', '', null];
-    if (s.rideT < 1) return ['Stay low', '', m, 'Stay low.'];
-    if (s.clip > .15) return ['Crouch!', 'go', m, 'Crouch!'];
-    if (s.D > 6.3) return ['Too deep. Lean forward', 'go', m, 'Too deep. Speed!'];
-    if (s.L > .85) return ['Too high. Lean off the wall', 'go', m, 'Come down.'];
-    if (s.L < .08) return ['Too low. Lean to the wall', 'go', m, 'Climb.'];
-    if (s.D < .8) return [opt.xr ? 'Stall: reach for the wall' : 'Stall: hold S', 'go', m, 'Stall. Hand in the wall.'];
-    if (s.D < 1.6) return ['Here it comes', 'good', m];
-    return ['Hold it there', 'good', m, 'Hold it.'];
-  }
-  return ['', '', null];
+  const after = shownLevel(); save(); if (opt.coach === 'off' || (before === 3 && after === 3)) return;
+  sound.say(debrief(r, opt.mode), true); if (after !== before) sound.say(after < before ? 'back' : ['', 'less', 'fixonly', 'quiet'][after], false, .5);
 }
 
 // ---------------------------------------------------------------- input: hands, pinch, screen
@@ -178,11 +180,13 @@ function frame(ms, xf) {
   const sg = opt.side === 'right' ? 1 : -1;
 
   // --- state machine
-  if (state === 'attract' && (!sim || sim.result)) { sim = new Sim({ mode: 'tube', size: 'medium', coach: true }); sim.sectionT = 1e6; world.setSide(1); }
+  if (state === 'attract' && (!sim || sim.result)) { sim = new Sim({ mode: 'tube', size: 'medium', coach: true }); sim.sectionT = 1e6; world.setSide(1); wild.reset(); }
   if (state === 'ready') {
-    const left = Math.ceil(5 - stateT);
-    cue.show(stateT < 2.6 ? (opt.mode === 'tube' ? 'Stand in your stance' : opt.xr ? 'Lie down or lean forward' : 'Space to paddle') : `Set in ${Math.max(1, left)}`, '', null);
-    if (Math.abs(stateT - 3) < dt / 2 || Math.abs(stateT - 4) < dt / 2) sound.tone(520); if (stateT >= 5) { sound.tone(780, .3); launch(); }
+    const left = Math.ceil(readyLen - stateT), cap = sound.caption();
+    if (cap) cue.show('', '', null, cap);
+    else cue.show(readyLen - stateT > 2.4 ? (opt.mode === 'tube' ? 'Get in your stance' : opt.xr ? 'Lie down or lean forward' : 'Space to paddle') : `Set in ${Math.max(1, left)}`, '', null);
+    for (const k of [1, 2]) if (Math.abs(readyLen - k - stateT) < dt / 2) sound.tone(520);
+    if (stateT >= readyLen) { sound.tone(780, .3); launch(); }
   }
   let input = {};
   if (state === 'surf' || (state === 'attract' && sim)) {
@@ -214,14 +218,14 @@ function frame(ms, xf) {
     if (state === 'surf' && sim.result && stateT > .1) { go('end'); if (sim.tubeT > best && sim.result.kind === 'win') { best = sim.tubeT; } save(); }
   } else if (state === 'end') {
     sim.step(dt, {}); const out = sim.result.kind === 'win' || sim.result.kind === 'miss' ? 1.6 : .9;
-    if (stateT > out + .5) { const r = sim.result, w = win; sim = null; heading = 0; go('menu'); openPanel(() => panel.result(r, best, w)); }
+    if (stateT > out + .5) { const r = sim.result, w = win; sim = null; heading = 0; go('menu'); openPanel(() => panel.result(r, best, w)); review(r); }
   }
   if (state === 'surf' && sim) {
     if (sim.phase === 'ride' && stateT > .1) { // settle the neutral stance during the drop, then steer relative to it
       const k = 1 - Math.exp(-dt * 4 * (1 - smooth(.7, 1.5, sim.rideT))); neutral.x += (head.p.x - neutral.x) * k; neutral.z += (head.p.z - neutral.z) * k;
       if (stance === 'standing' || stance === 'lying') neutral.y = head.p.y;
     }
-    const [t, tone, m, say] = coachCue(); cue.show(t, tone, m); if (say && say !== lastSay && sim.coach) { lastSay = say; sound.say(say); }
+    coach();
   } else if (state !== 'ready') cue.mesh.visible = false;
 
   // --- place the surfer
@@ -256,7 +260,7 @@ function frame(ms, xf) {
   panel.mesh.position.copy(base).addScaledVector(f3, far); panel.mesh.position.y = ey; panel.mesh.rotation.y = ui;
   const cf = inXR ? 2.2 : Math.max(1.05, .95 / camera.aspect); cue.mesh.position.copy(base).addScaledVector(f3, cf); cue.mesh.position.y = camY + yOff + head.p.y + (inXR ? .55 : cf * Math.tan(camera.fov * Math.PI / 360) * .66); cue.mesh.rotation.y = ui; cue.mesh.scale.setScalar(inXR ? 1.5 : 1);
 
-  world.updateWave(sim); world.updateSpray(dt, sim); world.follow(rig.position, now); if (sim && state !== 'attract') sound.update(sim); else if (state !== 'attract') sound.update(null);
+  world.updateWave(sim); world.updateSpray(dt, sim); world.follow(rig.position, now); world.setCover(sim ? sim.wave.covered(sim.D) : 0); wild.update(dt, now, qv.set(bx, 0, bz), sim); if (sim && state !== 'attract') sound.update(sim); else if (state !== 'attract') sound.update(null);
   const layer = inXR && renderer.xr.getSession()?.renderState.baseLayer; world.uPix.value = (layer ? layer.framebufferHeight : innerHeight * renderer.getPixelRatio()) / 2;
   renderer.render(scene, camera);
 }
@@ -294,4 +298,4 @@ $('flat').onclick = () => { sound.start(); document.body.classList.add('in'); $(
     ? 'This is the on-screen preview. The immersive version needs the page opened directly in Safari on Vision Pro.' : 'For the immersive version, open this page in Safari on your Vision Pro.';
 })();
 renderer.setAnimationLoop(frame);
-window.__tube = { get s() { return { state, sim, stance, power, best, opt, neutral, head, heading, panel, rig, lean, fwd, handDrag, win, hands }; }, press, frame, stop: () => renderer.setAnimationLoop(null), tapStroke, pop: () => { popup = true; }, camera, renderer, look, keys };
+window.__tube = { get s() { return { state, sim, stance, power, best, opt, neutral, head, heading, panel, rig, xp, wild, cue, sound, lean, fwd, handDrag, win, hands }; }, press, frame, stop: () => renderer.setAnimationLoop(null), tapStroke, pop: () => { popup = true; }, camera, renderer, look, keys };

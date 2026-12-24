@@ -1,3 +1,4 @@
+import { LINES, MP3 } from './voice-data.js';
 // All sound is synthesised: ocean wash, the approaching roar, the hollow of the tube, strokes, cues.
 export class Sound {
   start() {
@@ -6,6 +7,8 @@ export class Sound {
     const b = this.buf = C.createBuffer(1, C.sampleRate * 4, C.sampleRate), d = b.getChannelData(0); let l = 0;
     for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; l = l * .97 + w * .03; d[i] = w * .35 + l * 3; }
     this.master = C.createGain(); this.master.gain.value = .55; this.master.connect(C.destination);
+    const raw = atob(MP3), u8 = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) u8[i] = raw.charCodeAt(i);
+    C.decodeAudioData(u8.buffer, a => { this.voice = a; }, () => { });
     this.wash = this.loop('lowpass', 700, .10); this.roar = this.loop('lowpass', 220, 0); this.tube = this.loop('bandpass', 420, 0, 1.6); this.hiss = this.loop('highpass', 2600, 0);
   }
   loop(type, f, g, Q = .7) {
@@ -24,7 +27,26 @@ export class Sound {
     if (!this.ctx) return; const C = this.ctx, t = C.currentTime, o = C.createOscillator(), G = C.createGain(); o.type = 'sine'; o.frequency.value = f;
     G.gain.setValueAtTime(0, t); G.gain.linearRampToValueAtTime(g, t + .01); G.gain.exponentialRampToValueAtTime(.001, t + len); o.connect(G).connect(this.master); o.start(t); o.stop(t + len);
   }
-  say(text) { try { const s = window.speechSynthesis; if (!s) return; s.cancel(); const u = new SpeechSynthesisUtterance(text); u.rate = 1.2; u.lang = 'en-US'; s.speak(u); } catch { } }
+  get talking() { return !!this.line && this.ctx.currentTime < this.line.end; }
+  // Plays a coach line. Urgent lines cut in; others wait their turn (false: ask again later). `after`: queue behind the current line.
+  say(key, urgent, after = 0) {
+    if (!this.voice || !LINES[key] || (this.talking && !urgent && !after)) return false;
+    const C = this.ctx, v = LINES[key], n = this.turn = this.turn || {}, [t0, len, text] = v[n[key] = ((n[key] ?? -1) + 1) % v.length];
+    if (!after) this.hush();
+    const start = after && this.line ? Math.max(C.currentTime, this.line.end) + after : C.currentTime + .02, s = C.createBufferSource(), G = C.createGain();
+    s.buffer = this.voice; G.gain.value = 2.1; s.connect(G).connect(C.destination); s.start(start, Math.max(0, t0 - .02), len + .1);
+    const duck = this.master.gain; duck.setTargetAtTime(.3, start, .08); duck.setTargetAtTime(.55, start + len, .3);
+    this.src = [...(this.src || []), s]; if (after && this.line) this.queued = { key, text, start, len, end: start + len }; else this.line = { key, text, start, len, end: start + len };
+    return len;
+  }
+  hush() { if (!this.ctx) return; for (const s of this.src || []) try { s.stop(); } catch { } this.src = []; this.line = this.queued = null; this.master.gain.cancelScheduledValues(0); this.master.gain.setTargetAtTime(.55, this.ctx.currentTime, .1); }
+  // The sentence being spoken right now, for on-screen captions.
+  caption() {
+    const l = this.line; if (!l || !this.talking) return '';
+    const parts = l.text.match(/[^.!?]+[.!?]+/g) || [l.text]; let at = Math.max(0, (this.ctx.currentTime - l.start) / l.len) * l.text.length;
+    for (const q of parts) if ((at -= q.length) < 0) return q.trim();
+    return parts.at(-1).trim();
+  }
   update(sim) {
     if (!sim) { this.set('wash', .10); this.set('roar', 0); this.set('tube', 0); this.set('hiss', 0); return; }
     const near = Math.exp(-Math.abs(sim.D) / 14), wv = Math.exp(-Math.abs(sim.u) / 16), cov = sim.wave.covered(sim.D);

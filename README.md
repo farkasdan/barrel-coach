@@ -10,7 +10,10 @@ First-person tube-riding trainer for Apple Vision Pro (WebXR in Safari, hand tra
 - When it picks you up: get to your feet (lying) or pinch both hands together in time (sitting/standing).
 - Riding: lean toward or away from the wall to change height; weight forward = speed; weight back or a hand reaching to the wall = stall; crouch under the lip.
 
+**The coach** talks you through everything at first, then fades: key moments only, then only corrections, then quiet. It steps back in if you struggle. Setup can keep it always on, turn it off, or start over.
+
 **Clear about 2 m around you**, and keep the mat flat and non-slip.
 
-Code: `src/wave.js` wave shape, `src/sim.js` physics and scoring, `src/app.js` input and session, `src/render.js` visuals.
+Code: `src/wave.js` wave shape, `src/sim.js` physics and scoring, `src/app.js` input and session, `src/render.js` water and board, `src/wildlife.js` dolphins and pelicans, `src/coach.js` what the coach says and when.
+Coach lines live in `tools/lines.json`; `tools/voice.py` records them with Kokoro (Apache-2.0), a synthetic voice blended from two stock voices.
 `npm run build`, `npm test`; `node test/xr.cjs <outdir> seated|lying|standing full|tube right|left` runs a session in an emulated headset.
