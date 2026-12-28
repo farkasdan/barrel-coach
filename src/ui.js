@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MODES } from './sim.js';
 import { SIZES } from './wave.js';
 import { LEVELS } from './coach.js';
+import { SURFACES } from './chop.js';
 const F = '"SF Pro Rounded", ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif';
 const INK = '#0b2b36', SUN = '#ff5a2b', FOAM = '#fff6ea', SEA = '#0d6f78';
 
@@ -40,14 +41,15 @@ export class Panel extends Board2D {
     this.text('Tube Trainer', 60, 100, 58, INK, 800);
     if (best) this.text(`Longest tube ${best.toFixed(1)} s`, 1140, 96, 28, SEA, 650, 'right');
     const row = (y, label, key, items) => { this.text(label, 60, y + 46, 28, SEA, 650); const w = (890 - 16 * (items.length - 1)) / items.length; items.forEach(([v, l], i) => this.button(`${key}:${v}`, l, 250 + i * (w + 16), y, w, 74, o[key] === v)); };
-    row(145, 'Train', 'mode', Object.entries(MODES));
-    this.wrap(HOW[o.mode], 250, 262, 26, 880, INK);
-    row(330, 'Wave', 'size', Object.entries(SIZES).map(([k, v]) => [k, v.name]));
-    row(424, 'Breaks', 'side', [['right', 'Right'], ['left', 'Left']]);
-    row(518, 'Coaching', 'coach', [['auto', 'Fades as you learn'], ['full', 'Always full'], ['off', 'Off, real pace']]);
-    this.text(o.xr ? 'Pinch while looking at a button.' : 'Click or tap a button.', 60, 790, 24, SEA, 550);
-    if (o.coach === 'auto') { this.text(`Now: ${LEVELS[lv]}`, 250, 634, 26, SEA, 600); if (lv > 0) this.button('reset', 'Start coaching over', 60, 678, 330, 74); }
-    this.button('go', 'Paddle out', 740, 672, 400, 110, false, true); this.end();
+    row(136, 'Train', 'mode', Object.entries(MODES));
+    this.wrap(HOW[o.mode], 250, 246, 26, 880, INK);
+    row(300, 'Wave', 'size', Object.entries(SIZES).map(([k, v]) => [k, v.name]));
+    row(388, 'Surface', 'surface', Object.entries(SURFACES).map(([k, v]) => [k, v.name]));
+    row(476, 'Breaks', 'side', [['right', 'Right'], ['left', 'Left']]);
+    row(564, 'Coaching', 'coach', [['auto', 'Fades as you learn'], ['full', 'Always full'], ['off', 'Off, real pace']]);
+    this.text(o.xr ? 'Pinch while looking at a button.' : 'Click or tap a button.', 60, 806, 24, SEA, 550);
+    if (o.coach === 'auto') { this.text(`Now: ${LEVELS[lv]}`, 250, 672, 26, SEA, 600); if (lv > 0) this.button('reset', 'Start coaching over', 60, 704, 330, 66); }
+    this.button('go', 'Paddle out', 740, 698, 400, 104, false, true); this.end();
   }
   result(r, best, win) {
     this.begin(); this.rr(0, 0, 1200, 840, 48, r.kind === 'win' ? '#ffe3b8' : FOAM);

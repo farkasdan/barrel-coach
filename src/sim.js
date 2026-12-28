@@ -1,3 +1,4 @@
+import { SURFACES, chopAt } from './chop.js';
 // Surfer + wave timeline. No rendering, no DOM: tested in Node, driven by hands/keys in the app.
 import { Wave, clamp, lerp, smooth, SIZES } from './wave.js';
 const G = 9.81;
@@ -6,9 +7,10 @@ export const MODES = { catch: 'Catch the wave', tube: 'Hold the tube', full: 'Fu
 
 // input: { power 0..1, popup bool, lean -1..1 (+ = up the wall), fwd -1..1, drag 0..1, headU, headY (above board) }
 export class Sim {
-  constructor({ mode = 'full', size = 'medium', coach = true, seed = Math.random() * 1000, lead = 15 } = {}) {
+  constructor({ mode = 'full', size = 'medium', coach = true, surface = 'textured', seed = Math.random() * 1000, lead = 15 } = {}) {
     this.mode = mode; this.coach = coach; this.seed = seed;
     const w = this.wave = new Wave(SIZES[size]);
+    this.surface = SURFACES[surface]; this.clock = 0;   // clock: set by the app so the bumps you feel are the ones you see
     this.t = 0; this.events = [];
     this.s = 0; this.v = 0; this.d = 0;      // surfer: shoreward, shoreward speed, down the line
     this.vd = 0; this.stamina = 1; this.power = 0;
@@ -47,7 +49,7 @@ export class Sim {
     this.place();
   }
   sub(dt, i) {
-    const w = this.wave; this.t += dt; w.t = this.t;
+    const w = this.wave; this.t += dt; this.clock += dt; w.t = this.t;
     this.S += w.c * dt;
     if (this.phase === 'ride') this.ride(dt, i); else this.paddle(dt, i);
   }
@@ -95,18 +97,20 @@ export class Sim {
     const w = this.wave, a = this.coach ? 1 : 0;
     this.rideT += dt; this.wasRide = true;
     if (this.mode === 'catch' && this.rideT > 2.4) return this.finish('win', 'You caught it', 'That is the timing. Do it a few more times, then try the full ride.');
+    const bump = this.surface.bump, c = bump ? chopAt(this.surface, this.d, this.s, this.clock, 0.7, this._ch || (this._ch = {})) : null;
     const T = this.rideT, k = this.seed, left = this.sectionT - T;
     // The curl runs at an uneven speed: this is what you are matching.
     const gust = Math.sin(T * 0.9 + k) * 0.6 + Math.sin(T * 1.7 + k * 2.3) * 0.4;
-    this.curlV = w.peel * (1 + (a ? 0.045 : 0.10) * gust * smooth(1, 3, T));
+    this.curlV = w.peel * (1 + (a ? 0.045 : 0.10) * (1 + 0.35 * bump) * gust * smooth(1, 3, T));
     if (left < 3) { w.tubeLen = 9 - 3 * smooth(3, 0, left); if (!this.warned) { this.warned = true; this.emit('ending'); } }
     const lean = clamp(i.lean || 0, -1, 1), fwd = clamp(i.fwd || 0, -1, 1), drag = clamp(i.drag || 0);
     const old = this.L;
     const drift = 0.05 + 0.05 * Math.sin(T * 1.3 + k * 1.7);       // water drawing up the wall
     this.L += (drift * (1 - 0.5 * a) + lean * 0.5 - a * 0.35 * (this.L - 0.45) * (1 - Math.abs(lean))) * dt;
+    if (c) this.L += clamp(c.hs * 1.6, -0.5, 0.5) * bump * (a ? 0.6 : 1) * dt; // chop knocks you off your line
     const pump = clamp((old - this.L) / dt, 0, 0.5) * 1.6;          // dropping down the wall = speed
     const settled = smooth(0.3, 1.8, T);
-    const vT = w.peel * lerp(1, 1.0, settled) + 0.15 + 1.5 * fwd + pump - 2.8 * drag - 0.12 * Math.max(0, this.D - 5);
+    const vT = w.peel * lerp(1, 1.0, settled) + 0.15 + 1.5 * fwd + pump - 2.8 * drag - 0.12 * Math.max(0, this.D - 5) - (c ? clamp(c.hd * 2.5, -0.5, 0.7) * bump : 0);
     this.vd += (vT - this.vd) * dt * 1.0;
     this.D += (this.curlV - this.vd) * dt; this.d += this.vd * dt;
     this.v = w.c; const pT = 0.26 + 0.2 * this.L;

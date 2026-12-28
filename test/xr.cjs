@@ -1,13 +1,13 @@
 // Whole session in an emulated headset: two hands paddle, pinch to stand, lean and drag a hand to stall.
-const {chromium}=require('playwright');const path=require('path');const [,,out,posture='seated',mode='full',side='right']=process.argv;
+const {chromium}=require('playwright');const path=require('path');const [,,out,posture='seated',mode='full',side='right',surface='textured']=process.argv;
 (async()=>{const b=await chromium.launch({args:['--use-gl=swiftshader','--enable-unsafe-swiftshader']});const p=await b.newPage({viewport:{width:640,height:480}});
 p.on('console',m=>m.type()=='error'&&console.log(m.text().slice(0,500)));p.on('pageerror',e=>console.log('PE',e.message,e.stack?.slice(0,300)));
 await p.addInitScript({path:path.resolve(__dirname,'../node_modules/iwer/build/iwer.js')});
 await p.addInitScript(()=>{const d=new IWER.XRDevice(IWER.metaQuest3,{stereoEnabled:false});d.installRuntime({forceInstall:true});d.primaryInputMode='hand';window.dev=d;});
 await p.goto('file://'+path.resolve(__dirname,'../docs/index.html'));await p.waitForSelector('#xr:not([hidden])',{timeout:8000});
-await p.evaluate(({posture,mode,side})=>{localStorage.clear();const t=__tube,y0={lying:.4,seated:1.2,standing:1.65}[posture];window.y0=y0;dev.position.set(.3,y0,.2);
- Object.assign(t.s.opt,{mode,side});const real=t.renderer.render.bind(t.renderer);window.N=0;t.renderer.render=(a,b)=>{if(++N%window.SKIP==0)real(a,b)};window.SKIP=30;
- dev.hands.left.position.set(.1,y0-.35,-.2);dev.hands.right.position.set(.5,y0-.35,-.2);},{posture,mode,side});
+await p.evaluate(({posture,mode,side,surface})=>{localStorage.clear();const t=__tube,y0={lying:.4,seated:1.2,standing:1.65}[posture];window.y0=y0;dev.position.set(.3,y0,.2);
+ t.press('surface:'+surface);Object.assign(t.s.opt,{mode,side});const real=t.renderer.render.bind(t.renderer);window.N=0;t.renderer.render=(a,b)=>{if(++N%window.SKIP==0)real(a,b)};window.SKIP=30;
+ dev.hands.left.position.set(.1,y0-.35,-.2);dev.hands.right.position.set(.5,y0-.35,-.2);},{posture,mode,side,surface});
 await p.click('#xr');await p.waitForFunction(()=>__tube.s.state=='menu',{timeout:15000});
 console.log('menu; hands',await p.evaluate(()=>JSON.stringify([__tube.s.hands.left.ok,__tube.s.hands.right.ok])));
 // aim right hand's ray at Paddle out and pinch

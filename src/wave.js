@@ -22,7 +22,7 @@ export class Wave {
   constructor(size) {
     Object.assign(this, size);
     this.a = 0.56 * this.H; this.b = 0.47 * this.H;
-    this.uc = 0.6 * this.a; this.yc = 0.46 * this.H;
+    this.uc = 0.6 * this.a; this.yc = 0.435 * this.H; // the trough is sucked below sea level
     this.grow = 1;       // 0 deep-water swell .. 1 standing up on the reef
     this.tubeLen = 9;    // how far behind the curl the barrel stays open
     this.t = 0;
@@ -39,8 +39,10 @@ export class Wave {
     o.wf = lerp(5.2, 2.35, o.sig) * H / 3;
     o.wb = 2.3 * H;
     o.end = lerp(115, -55, o.tau * (2 - o.tau) * 0.4 + o.tau * 0.6) * DEG;
-    const br = 1 + 0.035 * Math.sin(x * 0.55 + this.t * 1.4);
-    o.a = this.a * br; o.b = this.b;
+    // No two metres of the barrel are alike: it breathes, and the lip line wanders.
+    const br = Math.sin(x * 0.55 + this.t * 1.4) * 0.6 + Math.sin(x * 1.27 - this.t * 0.9 + 2) * 0.4;
+    o.a = this.a * (1 + 0.05 * br); o.b = this.b * (1 + 0.025 * Math.sin(x * 0.8 + this.t * 1.1 + 1));
+    o.lift = o.b - this.b; o.amp *= 1 - 0.45 * smooth(-42, -95, x);  // the shoulder tapers into the channel
     return o;
   }
   point(p, c, out) {
@@ -50,13 +52,13 @@ export class Wave {
     if (p < 0.3) {
       const k = 1 - p / 0.3, k2 = k * k;
       uA = uF + (EDGE - uF) * k2; yA = c.amp * sech2(uA / c.wf);
-      uB = uc + (EDGE - uc) * k2; yB = (yc - c.b) * (1 - smooth(0, 0.5, k));
+      uB = uc + (EDGE - uc) * k2; yB = (yc - this.b) * (1 - smooth(0, 0.35, k));
       uC = 4 + (EDGE - 4) * k2; yC = 0.5 * H * sech2(uC / 3);
     } else if (p < 0.7) {
       const k = (p - 0.3) / 0.4;
       uA = uF * (1 - k); yA = c.amp * sech2(uA / c.wf);
       const f = 270 * DEG + (c.end - 270 * DEG) * k;
-      uB = uc + c.a * Math.cos(f); yB = yc + c.b * Math.sin(f);
+      uB = uc + c.a * Math.cos(f); yB = yc + c.lift + c.b * Math.sin(f);
       uC = 4 * (1 - k); yC = 0.5 * H * sech2(uC / 3);
     } else {
       const k = (p - 0.7) / 0.3;
@@ -65,10 +67,10 @@ export class Wave {
       const thick = 0.13 * H;
       if (k < K) {                             // top of the lip, tip -> crest
         const j = k / K, f = c.end + (top - c.end) * j, th = thick * Math.sqrt(j);
-        uB = uc + (c.a + th) * Math.cos(f); yB = yc + (c.b + th) * Math.sin(f);
+        uB = uc + (c.a + th) * Math.cos(f); yB = yc + c.lift + (c.b + th) * Math.sin(f);
       } else {                                 // down the back
         const j = (k - K) / (1 - K);
-        const u0 = uc + (c.a + thick) * Math.cos(top), y0 = yc + (c.b + thick) * Math.sin(top);
+        const u0 = uc + (c.a + thick) * Math.cos(top), y0 = yc + c.lift + (c.b + thick) * Math.sin(top);
         uB = u0 + (-EDGE - u0) * j * j; yB = y0 * sech2((uB - u0) / c.wb);
       }
       uC = uk; yC = 0.5 * H * sech2(uC / 6);
@@ -107,6 +109,8 @@ export class Wave {
     out.slope = du ? dy / du : 0;
     return out;
   }
+  // How much a point on the sheet is 'wave face' (ribbed, taut) rather than open water.
+  faceAt(p, sig, y) { return clamp((p - .29) / .04) * clamp((.86 - p) / .1) * (.6 + .4 * sig) * clamp(y / this.H * 2 + .3); }
   // 0 at the centre of the barrel, 1 at the water. Only meaningful where the lip is over you.
   ellipse(u, y) { return Math.hypot((u - this.uc) / this.a, (y - this.yc) / this.b); }
   covered(x) { return smooth(0.6, 2.4, x) * (1 - smooth(this.tubeLen, this.tubeLen + 3, x)); }

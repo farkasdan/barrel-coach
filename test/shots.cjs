@@ -7,6 +7,7 @@ await p.evaluate(()=>{const t=__tube;t.stop();window.T=performance.now();const r
  window.pl=s=>{const S=s.sim;if(!S||S.phase!='ride')return;const left=S.sectionT-S.rideT,c=(S.D-(left<3.2?-2:4))*.45+(S.curlV-S.vd)*.9;t.keys.KeyW=c>.25;t.keys.KeyS=c<-.25;t.keys.KeyD=S.L<.38;t.keys.KeyA=S.L>.55};
  window.info=()=>{const S=t.s.sim;return JSON.stringify(S?{ph:S.phase,D:+S.D.toFixed(1),L:+S.L.toFixed(2),u:+S.u.toFixed(1),lift:+S.lift.toFixed(1),head:S.headIn,tube:S.tubeT,log:S.log,res:S.result?.kind}:t.s.state)}});
 const shot=async n=>{await p.evaluate(()=>show());await p.screenshot({path:out+'/'+n+'.png'});console.log(n,await p.evaluate(()=>info()))};
+const surf=process.argv[4];if(surf)await p.evaluate(k=>__tube.press('surface:'+k),surf);
 if(part=='a'){await p.evaluate(()=>adv(5));await shot('a1attract');await p.click('#flat');await p.evaluate(()=>adv(.3));await shot('a2menu')}
 else{await p.click('#flat');
 if(part=='b'){await p.evaluate(()=>{const t=__tube;t.press('mode:full');t.press('go');while(t.s.state!='surf')adv(.1);t.keys.KeyQ=true;while(t.s.sim.lift>3)adv(.1)});await shot('b1back');

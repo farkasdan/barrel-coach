@@ -10,7 +10,7 @@ import { cueFor, debrief, learn, level } from './coach.js';
 const $ = id => document.getElementById(id), V3 = THREE.Vector3;
 const store = { get() { try { return JSON.parse(localStorage.getItem('tube') || '{}'); } catch { return {}; } }, set(v) { try { localStorage.setItem('tube', JSON.stringify(v)); } catch { } } };
 const saved = store.get();
-const opt = { mode: 'full', size: 'medium', side: 'right', coach: 'auto', ...saved.opt, xr: false }; let best = saved.best || 0;
+const opt = { mode: 'full', size: 'medium', side: 'right', coach: 'auto', surface: 'textured', ...saved.opt, xr: false }; let best = saved.best || 0;
 if (opt.coach === 'on') opt.coach = 'auto';
 let xp = { catch: 0, tube: 0, ...saved.xp }, briefed = saved.briefed || {};
 const lvl = k => opt.coach === 'full' ? 0 : opt.coach === 'off' ? 3 : level(xp[k]);
@@ -24,6 +24,7 @@ const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(78, 1, .05
 rig.add(camera); scene.add(rig);
 const world = new Scenery(scene), sound = new Sound(), panel = new Panel(), cue = new Cue(), wild = new Wildlife(scene, world, sound);
 camera.add(world.veil); scene.add(panel.mesh, cue.mesh);
+world.setSurface(opt.surface);
 const resize = () => { if (renderer.xr.isPresenting) return; renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.fov = camera.aspect < 1 ? 92 : 78; camera.updateProjectionMatrix(); };
 addEventListener('resize', resize); resize();
 
@@ -50,13 +51,13 @@ function ready() {
 const PADDLE = 1.0; // radians between down-the-line and the paddling direction: an angled take-off
 function launch() {
   recentre(); stance = opt.xr ? (neutral.y < .95 ? 'lying' : neutral.y < 1.32 ? 'seated' : 'standing') : 'seated';
-  sim = new Sim({ mode: opt.mode, size: opt.size, coach: opt.coach !== 'off' }); heading = opt.mode === 'tube' ? 0 : PADDLE; go('surf');
+  sim = new Sim({ mode: opt.mode, size: opt.size, coach: opt.coach !== 'off', surface: opt.surface }); heading = opt.mode === 'tube' ? 0 : PADDLE; go('surf');
 }
 function press(id) {
   if (!id) return; sound.start(); sound.tone(660, .08, .1);
   if (id === 'go') return ready(); if (id === 'menu') return menu();
   if (id === 'reset') { xp = { catch: 0, tube: 0 }; briefed = {}; save(); return panel.menu(opt, best, shownLevel()); }
-  const [k, v] = id.split(':'); opt[k] = v; save(); panel.menu(opt, best, shownLevel());
+  const [k, v] = id.split(':'); opt[k] = v; world.setSurface(opt.surface); save(); panel.menu(opt, best, shownLevel());
 }
 
 // ---------------------------------------------------------------- coaching
@@ -177,7 +178,7 @@ function frame(ms, xf) {
     let ly = look.yaw; if (keys.KeyQ) ly = 2.4 * (opt.side === 'right' ? -1 : 1);
     look.s = lerp(look.s || 0, ly, Math.min(1, dt * 9)); e3.set(look.pitch, look.s, 0, 'YXZ'); camera.position.copy(head.p); camera.quaternion.setFromEuler(e3);
   }
-  const sg = opt.side === 'right' ? 1 : -1;
+  const sg = opt.side === 'right' ? 1 : -1; world.setTime(now); if (sim) sim.clock = now % 1000;
 
   // --- state machine
   if (state === 'attract' && (!sim || sim.result)) { sim = new Sim({ mode: 'tube', size: 'medium', coach: true }); sim.sectionT = 1e6; world.setSide(1); wild.reset(); }
@@ -233,20 +234,23 @@ function frame(ms, xf) {
   else if (state === 'menu' || state === 'enter') heading = 0;
   rig.rotation.y = heading * sg - neutral.yaw;
   const by = sim ? sim.pos.y : 0, bx = sim ? -sg * (sim.S + sim.pos.u) : 0, bz = sim ? -sim.d : 0;
+  // Chop: the board rides every bump; your legs (or the prone body) soak most of it up before it reaches your eyes.
+  const riding = sim && sim.phase === 'ride', ch = world.chopAt(-bz, -sg * bx, sim ? sim.wave.faceAt(sim.pos.p, sim.wave.column(sim.D, {}).sig, sim.pos.y) : 0, chopNow);
+  chopEye += ((panel.mesh.visible ? 0 : ch.h) - chopEye) * (1 - Math.exp(-dt * (riding ? 1.6 : 4)));
   yOff += (offset() - yOff) * (state === 'surf' && sim.phase === 'ride' ? 1 - Math.exp(-dt * 4) : 1);
   const tilt = sim && sim.phase === 'ride' ? sim.pos.nu * .3 * eyeY() : 0; leanN += (tilt - leanN) * Math.min(1, dt * 4);
   // The camera follows the water through a soft spring so small bumps don't shake your head.
   camY += (by - camY) * (1 - Math.exp(-dt * 14)); if (Math.abs(by - camY) > 1.2) camY = by;
   qv.set(neutral.x, 0, neutral.z).applyAxisAngle(UP, rig.rotation.y);
-  rig.position.set(bx - sg * leanN - qv.x, camY + yOff, bz - qv.z); rig.updateMatrixWorld(true);
+  rig.position.set(bx - sg * leanN - qv.x, camY + chopEye + yOff, bz - qv.z); rig.updateMatrixWorld(true);
 
   world.board.visible = !!sim || state === 'ready';
   if (world.board.visible) {
-    const nx = sim ? sim.pos.nu : 0, ny = sim ? sim.pos.ny : 1; n3.set(-sg * nx, Math.max(ny, .15), 0).normalize();
+    const nx = sim ? sim.pos.nu : 0, ny = sim ? sim.pos.ny : 1; n3.set(-sg * nx, Math.max(ny, .15), 0).normalize(); n3.x += sg * ch.hs * .7; n3.z += ch.hd * .7; n3.normalize();
     f3.set(-sg * Math.sin(heading), 0, -Math.cos(heading)); f3.addScaledVector(n3, -f3.dot(n3)).normalize(); r3.crossVectors(f3, n3);
     bm.makeBasis(r3, n3, f3.clone().negate()); boardQ.setFromRotationMatrix(bm); world.board.quaternion.slerp(boardQ, Math.min(1, dt * 12));
     const prone = !(sim && (sim.phase === 'ride' || sim.wasRide)); pronE += ((prone ? 1 : 0) - pronE) * Math.min(1, dt * 5);
-    world.board.position.set(bx, camY + .05, bz).addScaledVector(f3, lerp(.22, -.12, pronE));
+    world.board.position.set(bx - sg * nx * ch.h, camY + ny * ch.h + .05, bz).addScaledVector(f3, lerp(.22, -.12, pronE));
   }
   if (state === 'end' && sim && sim.result.kind !== 'win' && sim.result.kind !== 'miss') fadeF += (1 - fadeF) * Math.min(1, dt * 5);
   else if (state === 'end' && stateT > 1.4) fadeF += (1 - fadeF) * Math.min(1, dt * 6); else fadeF *= Math.exp(-dt * 3.5);
@@ -255,16 +259,16 @@ function frame(ms, xf) {
 
   // --- floating UI, placed in the direction you face
   const ui = rig.rotation.y + neutral.yaw; f3.set(-Math.sin(ui), 0, -Math.cos(ui));
-  const base = qv.set(rig.position.x, 0, rig.position.z).add(r3.set(neutral.x, 0, neutral.z).applyAxisAngle(UP, rig.rotation.y)), ey = camY + yOff + neutral.y;
+  const base = qv.set(rig.position.x, 0, rig.position.z).add(r3.set(neutral.x, 0, neutral.z).applyAxisAngle(UP, rig.rotation.y)), ey = camY + chopEye + yOff + neutral.y;
   const far = inXR ? 1.55 : Math.max(1.12, 1.18 / Math.max(.2, camera.aspect));
   panel.mesh.position.copy(base).addScaledVector(f3, far); panel.mesh.position.y = ey; panel.mesh.rotation.y = ui;
   const cf = inXR ? 2.2 : Math.max(1.05, .95 / camera.aspect); cue.mesh.position.copy(base).addScaledVector(f3, cf); cue.mesh.position.y = camY + yOff + head.p.y + (inXR ? .55 : cf * Math.tan(camera.fov * Math.PI / 360) * .66); cue.mesh.rotation.y = ui; cue.mesh.scale.setScalar(inXR ? 1.5 : 1);
 
-  world.updateWave(sim); world.updateSpray(dt, sim); world.follow(rig.position, now); world.setCover(sim ? sim.wave.covered(sim.D) : 0); wild.update(dt, now, qv.set(bx, 0, bz), sim); if (sim && state !== 'attract') sound.update(sim); else if (state !== 'attract') sound.update(null);
+  world.updateWave(sim); world.updateSpray(dt, sim); world.follow(rig.position); world.setCover(sim ? sim.wave.covered(sim.D) : 0); wild.update(dt, now, qv.set(bx, 0, bz), sim); if (sim && state !== 'attract') sound.update(sim, world.surf.wind); else if (state !== 'attract') sound.update(null, world.surf.wind);
   const layer = inXR && renderer.xr.getSession()?.renderState.baseLayer; world.uPix.value = (layer ? layer.framebufferHeight : innerHeight * renderer.getPixelRatio()) / 2;
   renderer.render(scene, camera);
 }
-let yOff = 0, camY = 0, leanN = 0, pronE = 1;
+const chopNow = {}; let chopEye = 0, yOff = 0, camY = 0, leanN = 0, pronE = 1;
 function offset() {
   if (state === 'attract') return -.18;
   if (!sim) return state === 'ready' && opt.mode !== 'tube' && !opt.xr ? .45 - 1.2 : state === 'ready' ? 0 : 1.15 - neutral.y;

@@ -1,14 +1,15 @@
 import * as THREE from 'three';
 import { EDGE, clamp, smooth } from './wave.js';
+import { CHOP_GLSL, SURFACES, chopAt } from './chop.js';
 
 const COLS = (() => { // offsets from the surfer, metres behind (+) / ahead (-)
   const a = [0]; let x = 0, st = 0.38;
-  while (x < 120) { if (x > 13) st *= 1.17; x += st; a.push(x); }
+  while (x < 120) { if (x > 14) st *= 1.11; x += st; a.push(x); }
   return Float32Array.from([...a.slice(1).reverse().map(v => -v), ...a]);
 })();
 const ROWS = (() => {
   const r = [];
-  for (let i = 0; i < 24; i++) r.push(0.3 * i / 24);
+  for (let i = 0; i < 38; i++) r.push(0.3 * i / 38);
   for (let i = 0; i < 50; i++) r.push(0.3 + 0.4 * i / 50);
   for (let i = 0; i <= 30; i++) r.push(0.7 + 0.3 * i / 30);
   return Float32Array.from(r);
@@ -66,7 +67,7 @@ export class Scenery {
       uSun: { value: new THREE.Vector3(-0.62, 0.42, -0.66).normalize() }, uNoise: { value: noise }, uTime: { value: 0 },
       uHorizon: { value: new THREE.Color('#ffd9b0') }, uZenith: { value: new THREE.Color('#2a7fc0') },
     };
-    this.buildSky(); this.buildWater(); this.buildIslands(); this.buildBoard(); this.buildSpray(); this.buildVeil();
+    this.buildSky(); this.buildWater(); this.buildIslands(); this.buildBoard(); this.buildSpray(); this.buildVeil(); this.setSurface('textured');
   }
   buildSky() {
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(2400, 32, 20), new THREE.ShaderMaterial({
@@ -81,23 +82,30 @@ export class Scenery {
     })); this.sky.frustumCulled = false; this.sky.renderOrder = -10; this.scene.add(this.sky);
   }
   buildWater() {
-    this.uniforms = { ...this.shared, SGN: { value: -1 },
+    this.uniforms = { ...this.shared, SGN: { value: -1 }, uChop: { value: 0 }, uSwell: { value: 1 }, uRough: { value: 1 }, uWind: { value: 0 }, uHole: { value: new THREE.Vector4() },
       uDeep: { value: new THREE.Color('#032a36') }, uTeal: { value: new THREE.Color('#0a5c60') }, uGlowC: { value: new THREE.Color('#4db894') } };
     const mat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide, uniforms: this.uniforms,
       vertexShader: /* glsl */`
-        attribute vec2 aTex; attribute vec4 aMix; uniform float SGN; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM;
-        void main(){ vec4 w = modelMatrix * vec4(position,1.0); vP = w.xyz; vN = normal; vM = aMix;
+        ${CHOP_GLSL}
+        attribute vec2 aTex; attribute vec4 aMix; uniform float SGN, uTime; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM; varying float vH;
+        void main(){ vec4 w = modelMatrix * vec4(position,1.0); vec3 n = normal; vM = aMix;
           #ifdef FLAT
-            vT = vec2(-w.z, SGN*w.x); vM = vec4(.04,0.,0.,0.);
+            vT = vec2(-w.z, SGN*w.x); vM = vec4(.03,0.,0.,0.);
           #else
             vT = aTex;
           #endif
+          vec3 c = chop(vT, uTime, vM.w, distance(cameraPosition.xz, w.xz));
+          vec3 Td = normalize(vec3(0.,0.,-1.) + n*n.z), Ts = -SGN*cross(n, Td);
+          w.xyz += n*c.x; vN = normalize(n - Td*c.y - Ts*c.z); vH = c.x; vP = w.xyz;
           gl_Position = projectionMatrix * viewMatrix * w; }`,
       fragmentShader: /* glsl */`${SKY}
-        uniform float uTime; uniform vec3 uDeep, uTeal, uGlowC; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM;
+        uniform float uTime, uRough, uWind; uniform vec4 uHole; varying float vH; uniform vec3 uDeep, uTeal, uGlowC; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM;
         // vM: foam, glow (thin lip), inside barrel, face height
         void main(){
+          #ifdef FLAT
+            if (all(lessThan(abs(vP.xz - uHole.xy), uHole.zw))) discard;   // the wave sheet covers this part
+          #endif
           float dist = distance(cameraPosition, vP), t = uTime, face = vM.w;
           vec3 V = (cameraPosition - vP) / dist, N0 = normalize(vN);
           // Ripples: broad texture, fine chop, and long ribs where water is drawn up the face.
@@ -106,9 +114,9 @@ export class Scenery {
           vec4 e = texture2D(uNoise, vT*1.125 + vec2(t*.05,-t*.04));
           vec4 r1 = texture2D(uNoise, vec2(vT.x*.5 + (a.r-.5)*.10, vT.y*.03125 + t*.012));
           vec4 r2 = texture2D(uNoise, vec2(vT.x*1.625 + (b.r-.5)*.08, vT.y*.0625 + t*.02));
-          float fine = exp(-dist*.05), calm = mix(1., .42, face);
+          float fine = exp(-dist*.05), calm = mix(uRough, .16 + .30*uRough, face);
           vec2 g = ((a.gb-.5)*1.0 + (b.gb-.5)*.95 + (e.gb-.5)*.55*fine) * calm;
-          g.x += ((r1.g-.5)*.95 + (r2.g-.5)*.60*fine) * face;
+          g.x += ((r1.g-.5)*.95 + (r2.g-.5)*.60*fine) * face * (.72 + .25*uRough);
           vec3 T1 = normalize(cross(abs(N0.z) > .95 ? vec3(0.,1.,0.) : vec3(0.,0.,1.), N0)), T2 = cross(N0, T1);
           vec3 N = normalize(N0 + (T2*g.x + T1*g.y) / (1. + dist*.012));
           float nv = clamp(abs(dot(N, V)), 0., 1.), F = .02 + .98*pow(1.-nv, 5.);
@@ -122,17 +130,23 @@ export class Scenery {
           body += uGlowC * face * (1.-vM.z) * .10 * (.5+r1.r);
           float open = smoothstep(.45, 1., -R.z + R.y*.10) * .8;
           vec3 wall = mix(uDeep*1.1, uTeal*1.15 + trans*.10, clamp(.5+.6*R.y,0.,1.));
-          vec3 sk = sky(vec3(R.x, abs(R.y), R.z)), refl = mix(sk, mix(wall, sk*vec3(.72,.92,.95), open), vM.z);
+          vec3 sk = sky(vec3(R.x, abs(R.y), R.z)), refl = mix(sk, mix(wall, sk*vec3(.50,.80,.86), open), vM.z);
           vec3 c = mix(body, refl, clamp(F + .035*face, 0., 1.));
           c += vec3(1.,.84,.62) * pow(max(dot(N, normalize(uSun+V)), 0.), 260.) * 3.0 * (1.-vM.z*.75);
           // Foam: patches decide where, bubbles decide the edge.
           vec2 fuv = vT + g*.10;
           float patches = texture2D(uNoise, vec2(fuv.x*.34375, fuv.y*mix(.25,.09375,face)) + .37).r;
           float cells = texture2D(uNoise, fuv*vec2(.40625, mix(.40625,.21875,face))).a, bub = texture2D(uNoise, fuv*1.375).a;
-          float amt = vM.x, dens = amt*1.55 - .62 + .13*face*vM.z + (patches-.5)*1.15, lace = cells*.68 + bub*.32*fine + .16*(1.-fine);
-          float f = max(smoothstep(1.02, 1.38, dens + lace), smoothstep(.72, 1.15, amt + (bub-.5)*.35));
-          float fl = .50 + .42*max(dot(normalize(N0 + (T2*(bub-.5) + T1*(cells-.5))*.9), uSun), 0.) + .26*bub;
-          vec3 foam = mix(vec3(.40,.60,.66), vec3(1.12,1.06,.98), clamp(fl,0.,1.)) * mix(1., .66, vM.z) + trans*vM.y*.25;
+          float cap = uWind * smoothstep(.09, .24, vH + (patches-.5)*.16) * (1.-.55*face);   // wind-torn crests
+          float amt = vM.x + cap*.54, dens = amt*1.55 - .62 + .13*face*vM.z + (patches-.5)*1.15, lace = cells*.68 + bub*.32*fine + .16*(1.-fine);
+          float solid = smoothstep(.80, 1.35, amt + (bub-.5)*.45 + (patches-.5)*.5);
+          float f = max(smoothstep(1.02, 1.42, dens + lace), solid * (.80 + .20*smoothstep(.25,.6,bub)));
+          // Foam is a heap of bubbles: lumps catch the sun, hollows go blue-grey.
+          vec4 l1 = texture2D(uNoise, fuv*.6875 + .21 + t*.01), l2 = texture2D(uNoise, fuv*2.75);
+          vec2 lump = (l1.gb-.5)*2.6 + (l2.gb-.5)*1.7*fine + (e.gb-.5)*.8;
+          vec3 Nf = normalize(N0 + T2*lump.x + T1*lump.y);
+          float fl = .02 + .62*max(dot(Nf, uSun), 0.) + .16*Nf.y + .34*bub*cells + .30*(l1.r-.35);
+          vec3 foam = mix(vec3(.24,.42,.49), vec3(1.10,1.04,.96), clamp(fl,0.,1.)) * mix(1., .74, vM.z) + trans*vM.y*.25;
           c = mix(c, uTeal*1.6 + .06, clamp(f*1.6,0.,1.)*(1.-f)*.5);   // aerated water around it
           c = mix(c, foam, f*.93);
           vec3 vd = -V; vec3 hz = sky(normalize(vec3(vd.x, .015, vd.z)));
@@ -145,16 +159,21 @@ export class Scenery {
     g.setIndex(idx);
     this.waveMesh = new THREE.Mesh(g, mat); this.waveMesh.frustumCulled = false; this.scene.add(this.waveMesh);
     const flat = mat.clone(); flat.uniforms = this.uniforms; flat.defines = { FLAT: 1 };
-    const pg = new THREE.PlaneGeometry(4600, 4600, 1, 1).rotateX(-Math.PI / 2);
-    this.sea = new THREE.Mesh(pg, flat); this.sea.position.y = -0.16; this.sea.frustumCulled = false; this.scene.add(this.sea);
+    const pg = new THREE.BufferGeometry(), pv = [0, 0, 0], pi = [], seg = 80; let rr = .5, rings = 0; // rings, fine near you, coarse at the horizon
+    while (rr < 2600) { for (let i = 0; i < seg; i++) { const a = (i + (rings % 2) / 2) / seg * 2 * Math.PI; pv.push(Math.cos(a) * rr, 0, Math.sin(a) * rr); } rings++; rr *= 1.085; }
+    for (let i = 0; i < seg; i++) pi.push(0, 1 + (i + 1) % seg, 1 + i);
+    for (let r = 0; r < rings - 1; r++) for (let i = 0; i < seg; i++) { const a = 1 + r * seg + i, b = 1 + r * seg + (i + 1) % seg; pi.push(a, b, a + seg, b, b + seg, a + seg); }
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(pv, 3)); pg.setAttribute('normal', new THREE.Float32BufferAttribute(pv.map((_, i) => i % 3 === 1 ? 1 : 0), 3)); pg.setIndex(pi);
+    this.sea = new THREE.Mesh(pg, flat); this.sea.frustumCulled = false; this.scene.add(this.sea);
   }
   // Rebuild the sheet around the surfer. world: X = -sign*shoreward, Z = -down-the-line
   updateWave(sim) {
-    this.waveMesh.visible = !!sim; if (!sim) return;
+    const hole = this.uniforms.uHole.value; this.waveMesh.visible = !!sim; if (!sim) { hole.set(0, 0, 0, 0); return; }
     const w = sim.wave, nc = COLS.length, nr = ROWS.length, A = this.geo.attributes, P = A.position.array, N = A.normal.array, T = A.aTex.array, M = A.aMix.array;
     const col = this._col || (this._col = {}), q = this._q || (this._q = {}), sg = this.sign;
     const Sm = sim.S - Math.floor(sim.S / 64) * 64 + EDGE, dm = sim.d - Math.floor(sim.d / 64) * 64;
-    let v = 0;
+    hole.set(-sg * sim.S, -sim.d, EDGE - .3, COLS[nc - 1] - .3);
+    const cr = this.surf.crumble, H = w.H; let v = 0;
     for (let i = 0; i < nc; i++) {
       const x = sim.D + COLS[i], z = -(sim.d - COLS[i]);
       w.column(x, col); let arc = 0, pu = 0, py = 0;
@@ -164,25 +183,29 @@ export class Scenery {
         if (j) arc += Math.hypot(q.u - pu, q.y - py); pu = q.u; py = q.y;
         let y = q.y, uo = 0; const zw = sim.d - COLS[i];
         if (p > .56 && p < .80) { // the lip is never a clean edge
-          const e = 1 - Math.abs(p - .7) / (p < .7 ? .14 : .10), r = (Math.sin(zw * 2.1) * .5 + Math.sin(zw * 4.7 + 1) * .3 + Math.sin(zw * 9.3 + sim.t * 2) * .2) * e * e * col.m * w.H * .045; y -= r; uo = r * .7;
+          const e = 1 - Math.abs(p - .7) / (p < .7 ? .14 : .10), r = (Math.sin(zw * 2.1) * .5 + Math.sin(zw * 4.7 + 1) * .3 + Math.sin(zw * 9.3 + sim.t * 2) * .2) * e * e * col.m * H * .045 * cr; y -= r; uo = r * .7;
         }
         let foam = .06 + .20 * col.m, glow = 0, ins = 0;
-        const face = clamp((p - .29) / .04) * clamp((.86 - p) / .1) * (.6 + .4 * col.sig) * clamp(q.y / w.H * 2 + .3);
+        const face = w.faceAt(p, col.sig, q.y);
+        if (p > .5 && p < .86) { glow = .30 * smooth(.62, 1, q.y / H) * col.sig * (1 - col.m); foam += (cr - .3) * .30 * smooth(.80, 1.02, q.y / H) * smooth(-13, -3, x); } // light in the feathering crest; wind crumbles it early
         if (p >= .3 && p <= .7) {
           const k = (p - .3) / .4;
-          glow = smooth(.35, .9, k) * col.m; ins = col.m * col.tau * (1 - col.kap);
+          glow += smooth(.35, .9, k) * col.m; ins = col.m * col.tau * (1 - col.kap);
           foam += smooth(.90, 1, k) * .8 * smooth(-3, 1, x) + smooth(.12, 0, k) * .35 * col.tau;
         } else if (p < .3) {
           const imp = w.uc + w.a * .75;                      // where the lip lands
           foam += .85 * wash * smooth(4.5, .4, Math.abs(q.u - imp)) + .5 * smooth(2, 12, x) * smooth(26, 4, q.u) * fade;
           ins = col.tau * (1 - col.kap) * smooth(imp, w.uc, q.u);
+          // where the lip hits, the water jumps back up, then rolls shoreward as boiling whitewater
+          const nz = .55 + .25 * Math.sin(zw * 1.7 + sim.t * 2.2) + .2 * Math.sin(zw * 4.1 - sim.t * 3.7 + q.u * 2), off = q.u - imp;
+          y += H * nz * (.20 * wash * smooth(1.5, .2, Math.abs(off - .5)) + .15 * smooth(5, 12, x) * smooth(.3, 2.5, off) * smooth(17, 5, off) * (.75 + .5 * Math.sin(q.u * 1.3 - sim.t * 3 + zw * .8))) * (1 - col.kap) * fade;
         } else {
-          const k = (p - .7) / .3; glow = smooth(.42, 0, k) * col.m * .8;
+          const k = (p - .7) / .3; glow += smooth(.42, 0, k) * col.m * .8;
           foam += smooth(.10, 0, k) * .8 * smooth(-3, 1, x) + .35 * wash * smooth(.6, .3, k);
         }
         if (col.kap > 0) {
           foam = Math.max(foam, col.kap * (Math.abs(q.u - 4) < 10 ? 1.15 : .55) * fade);
-          y += col.kap * .35 * Math.sin(x * 1.9 + j * .8 + sim.t * 5) * Math.sin(j * .53 - sim.t * 3.1) * smooth(9, 3, Math.abs(q.u - 2)) * fade; glow *= 1 - col.kap;
+          y += col.kap * (.42 * Math.sin(zw * 1.9 + q.u * 1.4 + sim.t * 5) * Math.sin(q.u * 1.1 - sim.t * 3.1 + zw * .6) + .22 * Math.sin(zw * 4.3 - sim.t * 6 + q.u * 3.1)) * smooth(9, 3, Math.abs(q.u - 2)) * fade; glow *= 1 - col.kap;
         }
         const a = v * 3, b = v * 2, c = v * 4;
         P[a] = -sg * (sim.S + q.u + uo); P[a + 1] = y; P[a + 2] = z;
@@ -277,7 +300,7 @@ export class Scenery {
   }
   setCover(v) { this.cover.value += (v - this.cover.value) * .1; }
   buildSpray() {
-    const n = this.nSpray = 1500, g = new THREE.BufferGeometry();
+    const n = this.nSpray = 2200, g = new THREE.BufferGeometry();
     this.sp = { p: new Float32Array(n * 3).fill(-99), v: new Float32Array(n * 3), l: new Float32Array(n * 2), i: 0 };
     g.setAttribute('position', new THREE.BufferAttribute(this.sp.p, 3)); g.setAttribute('aL', new THREE.BufferAttribute(this.sp.l, 2));
     this.uPix = { value: 500 };
@@ -301,9 +324,11 @@ export class Scenery {
     if (sim && sim.D > -30) {
       const w = sim.wave, sg = this.sign, c = {}, q = {}, near = Math.abs(sim.D) < 25;
       const put = (x, u, y, vu, vy, size, life) => this.drop(-sg * (sim.S + u), y, -(sim.d + sim.D - x) , -sg * (w.c + vu), vy, 0, size, life);
-      const cnt = near ? 1 : .5;
+      const cnt = near ? 1 : .5, F = this.surf.feather, W = this.surf.wind;
+      if (Math.random() < F) for (let i = 0; i < 4; i++) { const x = -7 + Math.random() * 11; w.column(x, c); w.point(.70 + .06 * Math.random(), c, q); if (q.y > w.H * .7) put(x, q.u + R() * .3, q.y + .05, -w.c * .55 - Math.random() * 3, 1.4 + Math.random() * 1.8, .02 + Math.random() * .05, .55 + Math.random() * .5); } // offshore breeze holds the lip up and blows mist off the back
+      if (W > .5) for (let i = 0; i < 4; i++) { const x = -9 + Math.random() * 12; w.column(x, c); w.point(.68, c, q); put(x, q.u + R() * .5, q.y, 1 + Math.random() * 3, R() * 1.5, .03 + Math.random() * .08, .4 + Math.random() * .4); }
       for (let i = 0; i < 5 * cnt; i++) { const x = -1.5 + Math.random() * 4; w.column(x, c); w.point(.7, c, q); put(x, q.u + R() * .3, q.y + R() * .2, R() * 2 - 1, R() * 2 + .8, .02 + Math.random() * .05, .6 + Math.random() * .5); }
-      for (let i = 0; i < 6 * cnt; i++) { const x = 2 + Math.random() * 12; put(x, w.uc + w.a * .8 + R() * 1.2, .15, R() * 3 + .8, 1.5 + Math.random() * 3.2, .05 + Math.random() * .12, .6 + Math.random() * .5); }
+      for (let i = 0; i < 9 * cnt; i++) { const x = 2 + Math.random() * 12; put(x, w.uc + w.a * .8 + R() * 1.2, .15, R() * 3 + .8, 1.5 + Math.random() * 3.2, .05 + Math.random() * .12, .6 + Math.random() * .5); }
       for (let i = 0; i < 6 * cnt; i++) { const x = w.tubeLen + .5 + Math.random() * 3; put(x, w.uc + R() * w.a * 1.5, w.yc * Math.random() * 1.6, R() * 2, R() * 3 + 1, .08 + Math.random() * .16, .4 + Math.random() * .4); }
     }
     this.spray.geometry.attributes.position.needsUpdate = this.spray.geometry.attributes.aL.needsUpdate = true;
@@ -319,6 +344,9 @@ export class Scenery {
       fragmentShader: `uniform float uV, uF; uniform vec3 uC; varying vec3 vP; void main(){ float a = acos(clamp(-normalize(vP).z,-1.,1.)); float v = uV*smoothstep(.42,.80,a); gl_FragColor = vec4(uC*mix(.12,1.,uF), max(v,uF));\n#include <colorspace_fragment>\n }` }));
     this.veil.frustumCulled = false; this.veil.renderOrder = 100;
   }
+  setSurface(k) { const f = this.surf = SURFACES[k], u = this.uniforms; u.uChop.value = f.chop; u.uSwell.value = f.swell; u.uRough.value = f.rough; u.uWind.value = f.wind; }
+  chopAt(d, s, face, out) { return chopAt(this.surf, d, s, this.shared.uTime.value, face, out); }
   setSide(sign) { this.sign = sign; this.uniforms.SGN.value = -sign; this.shared.uSun.value.set(-0.62 * sign, 0.42, -0.66).normalize(); this.islands.scale.x = sign; }
-  follow(pos, t) { this.sky.position.set(pos.x, 0, pos.z); this.islands.position.set(pos.x * .94, 0, pos.z * .94); this.sea.position.x = pos.x; this.sea.position.z = pos.z; this.shared.uTime.value = t % 1000; }
+  follow(pos) { this.sky.position.set(pos.x, 0, pos.z); this.islands.position.set(pos.x * .94, 0, pos.z * .94); this.sea.position.x = pos.x; this.sea.position.z = pos.z; }
+  setTime(t) { this.shared.uTime.value = t % 1000; }
 }

@@ -13,3 +13,9 @@ test('standing tall in a small tube gets clipped; stalling forever meets the foa
   const run = i => { const s = new Sim({ mode: 'tube', size: 'small', seed: 3 }); while (!s.result && s.t < 60) s.step(1 / 60, i(s)); return s.result.kind; };
   assert.equal(run(s => ({ ...pilot(s, 1), headY: 1.9 })), 'clip'); assert.equal(run(s => ({ drag: .8, headY: 1, headU: .3 })), 'foam');
 });
+for (const surface of ['glassy', 'textured', 'choppy']) for (const size in SIZES) for (const coach of [true, false])
+  test(`${surface}, ${size}, ${coach ? 'coached' : 'real pace'}: a skilled ride still makes it`, () => { for (const seed of [1, 3, 8]) { const s = new Sim({ size, coach, seed, surface }); while (!s.result && s.t < 60) s.step(1 / 60, pilot(s, 1)); assert.equal(s.result.kind, 'win', s.result.title); } });
+test('chop really moves your line, smooth water does not', () => {
+  const wobble = surface => { const s = new Sim({ mode: 'tube', surface, coach: false, seed: 3 }), l = []; while (!s.result && s.t < 9) { s.step(1 / 60, pilot(s, 1)); l.push(s.L); } return l.slice(1).reduce((a, v, i) => a + Math.abs(v - l[i]), 0); };
+  assert.ok(wobble('choppy') > wobble('textured') && wobble('textured') > wobble('glassy'), [wobble('glassy'), wobble('textured'), wobble('choppy')].join());
+});

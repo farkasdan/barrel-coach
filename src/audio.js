@@ -47,9 +47,9 @@ export class Sound {
     for (const q of parts) if ((at -= q.length) < 0) return q.trim();
     return parts.at(-1).trim();
   }
-  update(sim) {
-    if (!sim) { this.set('wash', .10); this.set('roar', 0); this.set('tube', 0); this.set('hiss', 0); return; }
+  update(sim, wind = 0) {
+    if (!sim) { this.set('wash', .10 + wind * .10, 700 + wind * 500); this.set('roar', 0); this.set('tube', 0); this.set('hiss', wind * .02); return; }
     const near = Math.exp(-Math.abs(sim.D) / 14), wv = Math.exp(-Math.abs(sim.u) / 16), cov = sim.wave.covered(sim.D);
-    this.set('roar', .15 + .9 * near + .25 * wv, 180 + 260 * near); this.set('tube', cov * .8, 360 + 40 * Math.max(0, Math.min(10, sim.D))); this.set('hiss', .02 + near * .07 + (sim.phase === 'ride' ? .03 : 0)); this.set('wash', .10 * (1 - cov * .6));
+    this.set('roar', .15 + .9 * near + .25 * wv, 180 + 260 * near); this.set('tube', cov * .8, 360 + 40 * Math.max(0, Math.min(10, sim.D))); this.set('hiss', .02 + near * .07 + (sim.phase === 'ride' ? .03 : 0) + wind * .02 * (1 - cov)); this.set('wash', (.10 + wind * .10) * (1 - cov * .6));
   }
 }
