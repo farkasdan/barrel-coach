@@ -47,7 +47,8 @@ export class Panel extends Board2D {
     row(388, 'Surface', 'surface', Object.entries(SURFACES).map(([k, v]) => [k, v.name]));
     row(476, 'Breaks', 'side', [['right', 'Right'], ['left', 'Left']]);
     row(564, 'Coaching', 'coach', [['auto', 'Fades as you learn'], ['full', 'Always full'], ['off', 'Off, real pace']]);
-    this.text(o.xr ? 'Pinch while looking at a button.' : 'Click or tap a button.', 60, 806, 24, SEA, 550);
+    if (o.xr) { if (!(o.coach === 'auto' && lv > 0)) this.text('Look at a button and pinch.', 60, 738, 24, SEA, 550); this.text('Paddle: pinch and pull. Stand: hold both pinches.', 60, 788, 24, INK, 620, 'left', 660); this.text('Steer: tilt your head and body.', 60, 820, 24, INK, 620, 'left', 660); }
+    else this.text('Click or tap a button.', 60, 806, 24, SEA, 550);
     if (o.coach === 'auto') { this.text(`Now: ${LEVELS[lv]}`, 250, 672, 26, SEA, 600); if (lv > 0) this.button('reset', 'Start coaching over', 60, 704, 330, 66); }
     this.button('go', 'Paddle out', 740, 698, 400, 104, false, true); this.end();
   }

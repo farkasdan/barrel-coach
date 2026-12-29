@@ -67,7 +67,7 @@ export class Scenery {
       uSun: { value: new THREE.Vector3(-0.62, 0.42, -0.66).normalize() }, uNoise: { value: noise }, uTime: { value: 0 },
       uHorizon: { value: new THREE.Color('#ffd9b0') }, uZenith: { value: new THREE.Color('#2a7fc0') },
     };
-    this.buildSky(); this.buildWater(); this.buildIslands(); this.buildBoard(); this.buildSpray(); this.buildVeil(); this.setSurface('textured');
+    this.buildSky(); this.buildWater(); this.buildIslands(); this.buildBoard(); this.buildSpray(); this.buildTrail(); this.buildVeil(); this.setSurface('textured');
   }
   buildSky() {
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(2400, 32, 20), new THREE.ShaderMaterial({
@@ -82,7 +82,7 @@ export class Scenery {
     })); this.sky.frustumCulled = false; this.sky.renderOrder = -10; this.scene.add(this.sky);
   }
   buildWater() {
-    this.uniforms = { ...this.shared, SGN: { value: -1 }, uChop: { value: 0 }, uSwell: { value: 1 }, uRough: { value: 1 }, uWind: { value: 0 }, uHole: { value: new THREE.Vector4() },
+    this.uniforms = { ...this.shared, SGN: { value: -1 }, uChop: { value: 0 }, uSwell: { value: 1 }, uRough: { value: 1 }, uWind: { value: 0 }, uHole: { value: new THREE.Vector4() }, uBoard: { value: new THREE.Matrix4() }, uBoardV: { value: new THREE.Vector4() },
       uDeep: { value: new THREE.Color('#032a36') }, uTeal: { value: new THREE.Color('#0a5c60') }, uGlowC: { value: new THREE.Color('#4db894') } };
     const mat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide, uniforms: this.uniforms,
@@ -100,7 +100,7 @@ export class Scenery {
           w.xyz += n*c.x; vN = normalize(n - Td*c.y - Ts*c.z); vH = c.x; vP = w.xyz;
           gl_Position = projectionMatrix * viewMatrix * w; }`,
       fragmentShader: /* glsl */`${SKY}
-        uniform float uTime, uRough, uWind; uniform vec4 uHole; varying float vH; uniform vec3 uDeep, uTeal, uGlowC; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM;
+        uniform float uTime, uRough, uWind; uniform vec4 uHole; uniform mat4 uBoard; uniform vec4 uBoardV; varying float vH; uniform vec3 uDeep, uTeal, uGlowC; varying vec3 vP, vN; varying vec2 vT; varying vec4 vM;
         // vM: foam, glow (thin lip), inside barrel, face height
         void main(){
           #ifdef FLAT
@@ -108,6 +108,13 @@ export class Scenery {
           #endif
           float dist = distance(cameraPosition, vP), t = uTime, face = vM.w;
           vec3 V = (cameraPosition - vP) / dist, N0 = normalize(vN);
+          // The board sits in the water: it hides what is under it, shades the edge, and pushes ripples and foam outward.
+          float sd = 9.; vec2 bdir = vec2(0.); vec3 bq = vec3(0.);
+          if (uBoardV.x > .5) { bq = (uBoard*vec4(vP,1.)).xyz;
+            if (dot(bq,bq) < 9.) { float bf = clamp(bq.z/1.86 + .5, 0., 1.), bw = bf < .6 ? .24*pow(max(sin(bf*2.618),0.),.75) : .24 - .155*pow((bf-.6)*2.5, 2.2);
+              vec2 o = vec2(max(abs(bq.x)-bw, -.2), max(abs(bq.z)-.93, 0.)); sd = o.y > 0. ? length(max(o,0.)) : o.x; bdir = vec2(sign(bq.x), .25*sign(bq.z));
+              if (sd < -.012 && abs(bq.y) < .5) discard; } }
+          float near = smoothstep(1.6, .05, sd);
           // Ripples: broad texture, fine chop, and long ribs where water is drawn up the face.
           vec4 a = texture2D(uNoise, vT*.0625 + vec2(t*.006, t*.010));
           vec4 b = texture2D(uNoise, vT*.28125 - vec2(t*.021, t*.013));
@@ -117,8 +124,10 @@ export class Scenery {
           float fine = exp(-dist*.05), calm = mix(uRough, .16 + .30*uRough, face);
           vec2 g = ((a.gb-.5)*1.0 + (b.gb-.5)*.95 + (e.gb-.5)*.55*fine) * calm;
           g.x += ((r1.g-.5)*.95 + (r2.g-.5)*.60*fine) * face * (.72 + .25*uRough);
+          float ring = sin(sd*34. - t*7. + (b.r-.5)*5.) * exp(-max(sd,0.)*3.2) * near * (.16 + .22*uBoardV.y);
+          vec3 rip = near > 0. ? mat3(uBoard[0][0],uBoard[1][0],uBoard[2][0],uBoard[0][1],uBoard[1][1],uBoard[2][1],uBoard[0][2],uBoard[1][2],uBoard[2][2]) * vec3(bdir.x,0.,bdir.y) * ring : vec3(0.);
           vec3 T1 = normalize(cross(abs(N0.z) > .95 ? vec3(0.,1.,0.) : vec3(0.,0.,1.), N0)), T2 = cross(N0, T1);
-          vec3 N = normalize(N0 + (T2*g.x + T1*g.y) / (1. + dist*.012));
+          vec3 N = normalize(N0 + (T2*g.x + T1*g.y) / (1. + dist*.012) + rip);
           float nv = clamp(abs(dot(N, V)), 0., 1.), F = .02 + .98*pow(1.-nv, 5.);
           vec3 R = reflect(-V, N);
           // Light through water: thin near the lip, dense at the foot of the wall. Red is absorbed first.
@@ -138,7 +147,8 @@ export class Scenery {
           float patches = texture2D(uNoise, vec2(fuv.x*.34375, fuv.y*mix(.25,.09375,face)) + .37).r;
           float cells = texture2D(uNoise, fuv*vec2(.40625, mix(.40625,.21875,face))).a, bub = texture2D(uNoise, fuv*1.375).a;
           float cap = uWind * smoothstep(.09, .24, vH + (patches-.5)*.16) * (1.-.55*face);   // wind-torn crests
-          float amt = vM.x + cap*.54, dens = amt*1.55 - .62 + .13*face*vM.z + (patches-.5)*1.15, lace = cells*.68 + bub*.32*fine + .16*(1.-fine);
+          float wash = smoothstep(.02 + .20*uBoardV.y, -.01, sd) * (.42 + .75*uBoardV.y) + uBoardV.y * smoothstep(.50,.0,sd) * smoothstep(-.35,.55,bq.z) * (.30 + .55*max(0., sign(bq.x)*uBoardV.z));
+          float amt = vM.x + cap*.54 + (sd < 8. ? wash : 0.), dens = amt*1.55 - .62 + .13*face*vM.z + (patches-.5)*1.15, lace = cells*.68 + bub*.32*fine + .16*(1.-fine);
           float solid = smoothstep(.80, 1.35, amt + (bub-.5)*.45 + (patches-.5)*.5);
           float f = max(smoothstep(1.02, 1.42, dens + lace), solid * (.80 + .20*smoothstep(.25,.6,bub)));
           // Foam is a heap of bubbles: lumps catch the sun, hollows go blue-grey.
@@ -149,6 +159,7 @@ export class Scenery {
           vec3 foam = mix(vec3(.24,.42,.49), vec3(1.10,1.04,.96), clamp(fl,0.,1.)) * mix(1., .74, vM.z) + trans*vM.y*.25;
           c = mix(c, uTeal*1.6 + .06, clamp(f*1.6,0.,1.)*(1.-f)*.5);   // aerated water around it
           c = mix(c, foam, f*.93);
+          c *= 1. - .42*smoothstep(.11, -.01, sd)*(1.-.6*f);   // contact shadow
           vec3 vd = -V; vec3 hz = sky(normalize(vec3(vd.x, .015, vd.z)));
           c = mix(c, hz, 1. - exp(-pow(dist * .0016, 1.4)));
           gl_FragColor = vec4(c, 1.); ${TONE} }`,
@@ -300,7 +311,7 @@ export class Scenery {
   }
   setCover(v) { this.cover.value += (v - this.cover.value) * .1; }
   buildSpray() {
-    const n = this.nSpray = 2200, g = new THREE.BufferGeometry();
+    const n = this.nSpray = 2800, g = new THREE.BufferGeometry();
     this.sp = { p: new Float32Array(n * 3).fill(-99), v: new Float32Array(n * 3), l: new Float32Array(n * 2), i: 0 };
     g.setAttribute('position', new THREE.BufferAttribute(this.sp.p, 3)); g.setAttribute('aL', new THREE.BufferAttribute(this.sp.l, 2));
     this.uPix = { value: 500 };
@@ -310,6 +321,51 @@ export class Scenery {
       fragmentShader: `varying float vA; void main(){ float r = length(gl_PointCoord-.5); gl_FragColor = vec4(vec3(.95,.93,.9), vA*.65*smoothstep(.5,.05,r)); \n#include <colorspace_fragment>\n }` }));
     this.spray.frustumCulled = false; this.spray.renderOrder = 5; this.scene.add(this.spray);
   }
+  buildTrail() { // the track the board leaves in the water, laid on the wave itself
+    const n = this.nTrail = 44, g = this.trailGeo = new THREE.BufferGeometry(), ix = []; this.track = []; this.trackT = 0;
+    for (const [k, c] of [['position', 3], ['aUV', 4]]) g.setAttribute(k, new THREE.BufferAttribute(new Float32Array(n * 5 * c), c).setUsage(THREE.DynamicDrawUsage));
+    for (let i = 0; i < n - 1; i++) for (let j = 0; j < 4; j++) { const a = i * 5 + j; ix.push(a, a + 1, a + 5, a + 1, a + 6, a + 5); } g.setIndex(ix);
+    this.trail = new THREE.Mesh(g, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6, uniforms: this.shared,
+      vertexShader: `attribute vec4 aUV; varying vec4 vU; varying vec3 vP; void main(){ vU = aUV; vP = position; vec4 p = viewMatrix*vec4(position,1.); p.xyz *= 1. - .02/max(length(p.xyz),.4); gl_Position = projectionMatrix*p; }`,
+      fragmentShader: `${SKY} varying vec4 vU; varying vec3 vP; void main(){ // vU: across -1..1, metres along, age 0..1, strength
+        float x = abs(vU.x), b = texture2D(uNoise, vec2(vU.x*.55, vU.y*.9)).a, n = texture2D(uNoise, vec2(vU.x*.18 + .3, vU.y*.22)).r, e = texture2D(uNoise, vec2(vU.x*.9, vU.y*1.9)).a;
+        float core = smoothstep(.62,.05,x) * (1.-vU.z*.8), arms = smoothstep(.22,.0,abs(x-.80)) * .8, m = (core + arms)*vU.w*pow(1.-vU.z,1.3);
+        float f = smoothstep(.62, 1.05, m*.95 + b*.38 + e*.22 + (n-.5)*.7 - .10) * smoothstep(0.,.08,m);
+        gl_FragColor = vec4(mix(vec3(.42,.60,.64), vec3(1.02,.98,.92), .35 + .65*e*b + .2*n), f*.85*smoothstep(1.,.8,x)); ${TONE} }` }));
+    this.trail.frustumCulled = false; this.trail.renderOrder = 2; this.trail.visible = false; this.scene.add(this.trail);
+  }
+  // Lays the wake. While riding, points stay fixed along the shore but are drawn up the face with the water.
+  updateTrail(dt, sim, riding, speed, turn) {
+    const T = this.track; if (!sim || riding !== this.trackRide) { T.length = 0; this.trackRide = riding; } this.trail.visible = !!sim && speed > .12; if (!sim) return;
+    this.trackT += dt; const last = T[0], moved = last ? Math.hypot(sim.d - last.d, riding ? 0 : sim.s - last.s) : 9;
+    if (moved > (riding ? .22 : .16) || !last) { T.unshift({ d: sim.d, s: sim.s, p: sim.pos.p ?? sim.p, age: 0, k: clamp(speed) * (.75 + .5 * Math.abs(turn)), m: (last?.m || 0) + (last ? Math.min(moved, 2) : 0) }); if (T.length > this.nTrail - 1) T.pop(); }
+    for (const q of T) { q.age += dt; if (riding) q.p += .055 * dt * (1 + q.age * .4); }
+    const w = sim.wave, P = this.trailGeo.attributes.position.array, U = this.trailGeo.attributes.aUV.array, c = this._tc || (this._tc = {}), q = this._tq || (this._tq = {}), ch = {}, sg = this.sign, life = riding ? 2.6 : 3.4, n = this.nTrail;
+    const at = (d, a, o) => { const x = sim.D + sim.d - d; w.column(x, c); let u; if (riding) { w.point(clamp(a, .2, .62), c, q); o.x = -sg * (sim.S + q.u); o.y = q.y; } else { u = a - sim.S; const r = w.at(u, x, this._tr || (this._tr = {})); o.x = -sg * a; o.y = r.y; }
+      const face = riding ? w.faceAt(a, c.sig, q.y) : 0, k = this.chopAt(d, -sg * o.x, face, ch); o.y += k.h; o.z = -d; return o; };
+    const A = {}, head = { d: sim.d, s: sim.s, p: sim.pos.p ?? sim.p, age: 0, k: T[0]?.k || 0, m: (T[0]?.m || 0) + moved * (moved < 3 ? 1 : 0) };
+    for (let i = 0; i < n; i++) { const r = i ? T[Math.min(i - 1, T.length - 1)] : head, half = .16 + r.age * (riding ? .30 : .16), age = clamp(r.age / life), dead = i > T.length ? 1 : 0;
+      const nx = T[Math.min(i, T.length - 1)] || r, dx = r.d - nx.d, dy = r.s - nx.s, l = Math.hypot(dx, dy) || 1;
+      for (let j = 0; j < 5; j++) { const e = (j - 2) / 2, k = i * 5 + j; if (riding) at(r.d, r.p + e * half * .12, A); else at(r.d + (l ? -dy / l : 0) * e * half, r.s + (dx / l) * e * half, A);
+        P[k * 3] = A.x; P[k * 3 + 1] = A.y + .012; P[k * 3 + 2] = A.z; U[k * 4] = e; U[k * 4 + 1] = r.m; U[k * 4 + 2] = dead ? 1 : Math.max(age, (i / (n - 1)) ** 4); U[k * 4 + 3] = dead ? 0 : r.k; } }
+    this.trailGeo.attributes.position.needsUpdate = this.trailGeo.attributes.aUV.needsUpdate = true;
+  }
+  // Water thrown by the board. o: { pos, f, r, n: board axes in the world, speed 0..1, turn -1..1 (+ = right), vel: world velocity, slap }
+  boardSpray(dt, o) {
+    const R = Math.random, put = (z, side, out, up, back, size, life) => { const p = this._bp || (this._bp = new THREE.Vector3()); p.copy(o.pos).addScaledVector(o.f, -z).addScaledVector(o.r, side); 
+      this.drop(p.x, p.y, p.z, o.vel.x * .72 + o.r.x * out + o.n.x * up - o.f.x * back, o.vel.y * .5 + o.r.y * out + o.n.y * up - o.f.y * back, o.vel.z * .72 + o.r.z * out + o.n.z * up - o.f.z * back, size, life); };
+    const many = r => { const n = r * dt; return Math.floor(n) + (R() < n % 1 ? 1 : 0); }, s = o.speed, hard = Math.abs(o.turn), sd = Math.sign(o.turn) || 1;
+    // Both rails shed a thin sheet; the harder you go, the further it flies.
+    for (let i = many(210 * s * s); i > 0; i--) { const e = R() < .5 ? -1 : 1; put(-.25 + R() * .8, e * (.20 + R() * .05), e * (.4 + R() * 1.3 * s), .3 + R() * .9 * s, .5 + R() * 1.5, .012 + R() * .030, .28 + R() * .28); }
+    // A turn digs one rail in and throws a fan off the tail to the outside.
+    for (let i = many(1100 * s * hard * hard); i > 0; i--) put(.35 + R() * .55, sd * (.10 + R() * .12) , -sd * (.8 + R() * 2.6 * hard), 1 + R() * 2.4 * hard, 1 + R() * 2.2, .016 + R() * .055, .40 + R() * .45);
+    // Tail wash
+    for (let i = many(130 * s); i > 0; i--) put(.88 + R() * .1, (R() - .5) * .3, (R() - .5) * .8, .3 + R() * .8, .8 + R() * 1.2, .012 + R() * .03, .25 + R() * .25);
+    // The nose or belly slapping down on a bump
+    if (o.slap > .05) for (let i = Math.min(70, 160 * o.slap) | 0; i > 0; i--) { const e = R() < .5 ? -1 : 1; put(-.75 + R() * .9, e * .2, e * (.5 + R() * 2 * o.slap + R()), .5 + R() * 2 * Math.min(1, o.slap * 2), -.3 + R(), .010 + R() * .03, .3 + R() * .35); }
+  }
+  // A hand going through the water: k = pull speed, (bx, bz) = the way it pushes water.
+  handSplash(x, y, z, k, bx, bz, first) { const R = Math.random; for (let i = first ? 14 : R() < k * .8 ? 2 : 0; i > 0; i--) this.drop(x + (R() - .5) * .10, y + .01, z + (R() - .5) * .10, bx * k * (.4 + R() * .6) + (R() - .5) * .8, (first ? .7 : .35) + R() * (first ? 1.1 : .7), bz * k * (.4 + R() * .6) + (R() - .5) * .8, .008 + R() * .020, .28 + R() * .25); }
   drop(x, y, z, vx, vy, vz, size, life) {
     const s = this.sp, i = s.i; s.i = (i + 1) % this.nSpray;
     s.p.set([x, y, z], i * 3); s.v.set([vx, vy, vz], i * 3); s.l[i * 2] = life; s.l[i * 2 + 1] = size;

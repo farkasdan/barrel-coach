@@ -1,5 +1,6 @@
 import { LINES, MP3 } from './voice-data.js';
 // All sound is synthesised: ocean wash, the approaching roar, the hollow of the tube, strokes, cues.
+const clamp1 = v => Math.max(-1, Math.min(1, v));
 export class Sound {
   start() {
     if (this.ctx) return this.ctx.resume();
@@ -22,6 +23,15 @@ export class Sound {
     s.buffer = this.buf; F.type = type; F.frequency.setValueAtTime(f, t); F.frequency.exponentialRampToValueAtTime(f * .4, t + len);
     G.gain.setValueAtTime(0, t); G.gain.linearRampToValueAtTime(g, t + .04); G.gain.exponentialRampToValueAtTime(.001, t + len);
     s.connect(F).connect(G).connect(this.master); s.start(t, Math.random() * 3, len + .1);
+  }
+  // A hand slipping into the water: a soft swish and a few small bubbles. pan -1..1, k = how hard you pull.
+  paddle(pan = 0, k = .6) {
+    if (!this.ctx) return; const C = this.ctx, t = C.currentTime, P = C.createStereoPanner(), R = Math.random; P.pan.value = clamp1(pan) * .6; P.connect(this.master); k = Math.max(.3, Math.min(1.3, k));
+    const swish = (at, f0, f1, g, up, len, Q) => { const s = C.createBufferSource(), F = C.createBiquadFilter(), G = C.createGain(); s.buffer = this.buf; F.type = 'bandpass'; F.Q.value = Q; F.frequency.setValueAtTime(f0, at); F.frequency.exponentialRampToValueAtTime(f1, at + len);
+      G.gain.setValueAtTime(0, at); G.gain.linearRampToValueAtTime(g * k, at + up); G.gain.exponentialRampToValueAtTime(.0008, at + len); s.connect(F).connect(G).connect(P); s.start(at, R() * 3, len + .05); };
+    const v = .85 + R() * .3; swish(t, 1500 * v, 700 * v, .15, .012, .13, .8); swish(t + .03, 520 * v, 260 * v, .34, .11, .55, .9); swish(t + .06, 1900 * v, 900 * v, .07, .10, .42, .6);
+    for (let i = 0; i < 4; i++) { const o = C.createOscillator(), G = C.createGain(), a = t + .05 + R() * .32, f = 320 + R() * 520; o.frequency.setValueAtTime(f, a); o.frequency.exponentialRampToValueAtTime(f * (1.5 + R() * .6), a + .05);
+      G.gain.setValueAtTime(0, a); G.gain.linearRampToValueAtTime(.030 * k, a + .006); G.gain.exponentialRampToValueAtTime(.0005, a + .06); o.connect(G).connect(P); o.start(a); o.stop(a + .08); }
   }
   tone(f, len = .16, g = .16) {
     if (!this.ctx) return; const C = this.ctx, t = C.currentTime, o = C.createOscillator(), G = C.createGain(); o.type = 'sine'; o.frequency.value = f;

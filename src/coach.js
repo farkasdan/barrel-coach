@@ -13,7 +13,7 @@ export function cueFor(s, c) {
     let q;
     if (s.lift > hi + 4) q = upTo(0, lv, 'Look back at the wave', '', 'look');
     else if (s.lift > Math.min(hi, 3.8)) q = upTo(0, lv, 'Wait for it', '', 'wait');
-    else if (s.lift > .3) q = idle ? upTo(s.lift < 2 ? 2 : 1, lv, 'Paddle!', 'go', 'paddle') : upTo(0, lv, 'Long strokes', 'good', 'long');
+    else if (s.lift > .3) q = idle ? upTo(s.lift < 2 ? 2 : 1, lv, c.xr ? 'Paddle! Pinch and pull' : 'Paddle!', 'go', 'paddle') : upTo(0, lv, 'Long strokes', 'good', 'long');
     else q = upTo(idle ? 2 : 1, lv, 'Dig! Two more!', 'go', 'dig');
     return { ...(q || none), meter: lv <= 1 ? 'wave' : null };
   }
@@ -24,9 +24,9 @@ export function cueFor(s, c) {
     if (s.clip > .15) q = upTo(2, lv, 'Crouch!', 'go', 'crouch');
     else if (left < 3) q = upTo(s.D > 2.5 ? 2 : 1, lv, 'Drive for the exit!', 'go', 'exit');
     else if (s.rideT < 1.1) q = upTo(0, lv, 'Stay low', '', 'low');
-    else if (s.D > 6.3) q = upTo(2, lv, 'Too deep. Lean forward', 'go', 'deep');
-    else if (s.L > .85) q = upTo(2, lv, 'Too high. Lean off the wall', 'go', 'high');
-    else if (s.L < .08) q = upTo(2, lv, 'Too low. Lean to the wall', 'go', 'bottom');
+    else if (s.D > 6.3) q = upTo(2, lv, c.xr ? 'Too deep. Lean forward' : 'Too deep. Speed up', 'go', 'deep');
+    else if (s.L > .85) q = upTo(2, lv, c.xr ? 'Too high. Tilt off the wall' : 'Too high. Steer off the wall', 'go', 'high');
+    else if (s.L < .08) q = upTo(2, lv, c.xr ? 'Too low. Tilt to the wall' : 'Too low. Steer to the wall', 'go', 'bottom');
     else if (s.D < .8) q = upTo(s.D < -4 && s.rideT > 3 ? 2 : 1, lv, c.xr ? 'Stall: reach for the wall' : 'Stall: hold S', 'go', 'stall');
     else if (s.D < 1.6) q = upTo(0, lv, 'Here it comes', 'good', 'coming');
     else q = upTo(0, lv, 'Hold it there', 'good', 'hold');

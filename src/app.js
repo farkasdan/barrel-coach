@@ -5,6 +5,8 @@ import { Scenery } from './render.js';
 import { Sound } from './audio.js';
 import { Panel, Cue } from './ui.js';
 import { Wildlife } from './wildlife.js';
+import { Body, Hands } from './body.js';
+import { PopUp, Stroke, steer, strokePower, tilt as headTilt } from './paddle.js';
 import { cueFor, debrief, learn, level } from './coach.js';
 
 const $ = id => document.getElementById(id), V3 = THREE.Vector3;
@@ -23,6 +25,7 @@ document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(78, 1, .05, 5000), rig = new THREE.Group();
 rig.add(camera); scene.add(rig);
 const world = new Scenery(scene), sound = new Sound(), panel = new Panel(), cue = new Cue(), wild = new Wildlife(scene, world, sound);
+const handArt = new Hands(rig, world.shared), body = new Body(world.board, world.shared);
 camera.add(world.veil); scene.add(panel.mesh, cue.mesh);
 world.setSurface(opt.surface);
 const resize = () => { if (renderer.xr.isPresenting) return; renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.fov = camera.aspect < 1 ? 92 : 78; camera.updateProjectionMatrix(); };
@@ -30,10 +33,10 @@ addEventListener('resize', resize); resize();
 
 // ---------------------------------------------------------------- state
 let readyLen = 5, saidT = -9, state = 'attract', stateT = 0, sim = null, win = null, now = 0;
-const head = { p: new V3(0, 1.2, 0), yaw: 0 }, neutral = { x: 0, z: 0, yaw: 0, y: 1.2 };
+const head = { p: new V3(0, 1.2, 0), yaw: 0, right: [1, 0, 0], up: [0, 1, 0] }, neutral = { x: 0, z: 0, yaw: 0, y: 1.2, roll: 0 };
 let stance = 'seated', heading = 0, veilV = 0, fadeF = 0, popup = false, power = 0, stroke = 0, lastSay = '', headPopped = false;
 const keys = {}, look = { yaw: 0, pitch: 0 }, touch = { x: 0, y: 0, on: false };
-const hands = { left: { w: new V3(), ok: false, drag: 0 }, right: { w: new V3(), ok: false, drag: 0 } }, pinch = { left: -9, right: -9 };
+const mkHand = () => ({ w: new V3(), palm: new V3(), ok: false, sel: false, k: new Stroke() }), hands = { left: mkHand(), right: mkHand() }, popUp = new PopUp();
 const go = s => { state = s; stateT = 0; };
 
 function recentre() { neutral.x = head.p.x; neutral.z = head.p.z; neutral.y = head.p.y; neutral.yaw = head.yaw; }
@@ -45,7 +48,8 @@ function ready() {
   panel.mesh.visible = false; sim = null; power = 0; popup = false; headPopped = false; lastSay = ''; look.yaw = look.pitch = 0; heading = opt.mode === 'tube' ? 0 : PADDLE; go('ready');
   world.setSide(opt.side === 'right' ? 1 : -1); win = opt.mode === 'tube' ? null : idealWindow(opt.size, opt.coach !== 'off');
   sound.hush(); readyLen = 5; const kind = `${opt.mode === 'tube' ? 'tube_' : ''}${opt.xr ? 'xr' : 'flat'}`;
-  if (shownLevel() === 0 && !briefed[kind]) { const len = sound.say('brief_' + kind, true); if (len) { readyLen = Math.max(5, len + 2.5); briefed[kind] = 1; save(); } }
+  const seen = opt.xr ? kind + '2' : kind; // '2': the pinch-and-pull controls
+  if ((shownLevel() === 0 || (opt.xr && shownLevel() < 3)) && !briefed[seen]) { const len = sound.say('brief_' + kind, true); if (len) { readyLen = Math.max(5, len + 2.5); briefed[seen] = 1; save(); } }
   wild.reset(); if (win) win = [Math.max(win[0], 1.4), Math.min(win[1], 4.6)];
 }
 const PADDLE = 1.0; // radians between down-the-line and the paddling direction: an angled take-off
@@ -83,7 +87,6 @@ function review(r) {
 }
 
 // ---------------------------------------------------------------- input: hands, pinch, screen
-const pairPinch = side => { pinch[side] = now; if (Math.abs(pinch.left - pinch.right) < .6) { popup = true; } };
 const ray = new THREE.Raycaster(), tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), UP = new V3(0, 1, 0);
 const rayPanel = () => { panel.mesh.updateWorldMatrix(true, false); const h = ray.intersectObject(panel.mesh)[0]; if (h) press(panel.hit(h.uv)); };
 let lastSelect = -9;
@@ -93,47 +96,32 @@ function onSelect(e) {
     const pose = e.frame.getPose(e.inputSource.targetRaySpace, renderer.xr.getReferenceSpace()); if (!pose) return;
     lastSelect = now; tmpM.fromArray(pose.transform.matrix).premultiply(rig.matrixWorld);
     ray.ray.origin.setFromMatrixPosition(tmpM); ray.ray.direction.set(0, 0, -1).transformDirection(tmpM); rayPanel();
-  } else if (e.inputSource.handedness !== 'none') pairPinch(e.inputSource.handedness);
+  } else if (hands[e.inputSource.handedness]) hands[e.inputSource.handedness].sel = true;
 }
-const JOINTS = 25, handMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: '#17333c' }), JOINTS * 2);
-const boneMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1, 1, 8), new THREE.MeshBasicMaterial({ color: '#1d424c' }), JOINTS * 2);
-for (const m of [handMesh, boneMesh]) { m.frustumCulled = false; m.visible = false; rig.add(m); }
-const ZERO = new THREE.Matrix4().makeScale(0, 0, 0), jp = Array.from({ length: JOINTS }, () => new V3()), sc = new V3(), mid = new V3(), dir = new V3();
+const onRelease = e => { const H = hands[e.inputSource.handedness]; if (H) H.sel = false; };
+const jp = Array.from({ length: 25 }, () => new V3()), mid = new V3(), dir = new V3(), hw = new V3(), fwdL = new V3(), prevHead = new V3(), headV = [0, 0, 0];
 function readHands(frame, dt) {
-  const space = renderer.xr.getReferenceSpace(), session = renderer.xr.getSession(), seen = {};
+  const space = renderer.xr.getReferenceSpace(), session = renderer.xr.getSession(), seen = {}, loose = {};
+  fwdL.set(-Math.sin(neutral.yaw), 0, -Math.cos(neutral.yaw)); headV[0] = (head.p.x - prevHead.x) / dt; headV[1] = (head.p.y - prevHead.y) / dt; headV[2] = (head.p.z - prevHead.z) / dt;
+  const move = (side, gap) => { const H = hands[side], p = H.w, e = H.k.update(dt, [p.x, p.y, p.z], gap, headV, [fwdL.x, fwdL.z]); H.ok = seen[side] = true; if (state === 'surf' && sim && sim.phase !== 'ride') paddleFx(side, H, e); };
   for (const src of session.inputSources) {
-    const side = src.handedness; if (!src.hand || !hands[side] || seen[side]) continue;
-    const H = hands[side], off = side === 'left' ? 0 : JOINTS; let i = 0, ok = true;
-    for (const j of src.hand.values()) {
-      const p = frame.getJointPose?.(j, space); if (!p) { ok = false; break; }
-      jp[i].copy(p.transform.position); const r = p.radius || .008;
-      handMesh.setMatrixAt(off + i, tmpM.compose(jp[i], tmpQ.identity(), sc.setScalar(r * 1.05)));
-      const root = i === 0 || i === 1 || i === 5 || i === 10 || i === 15 || i === 20, a = root ? jp[0] : jp[i - 1];
-      if (i) { dir.subVectors(jp[i], a); const l = dir.length(); boneMesh.setMatrixAt(off + i, l > .001 ? tmpM.compose(mid.addVectors(a, jp[i]).multiplyScalar(.5), tmpQ.setFromUnitVectors(UP, dir.divideScalar(l)), sc.set(r * .95, l, r * .95)) : ZERO); }
-      else boneMesh.setMatrixAt(off, ZERO);
-      i++;
-    }
-    if (!ok) continue; seen[side] = true;
-    if (H.ok) { H.v = H.v || new V3(); H.v.subVectors(jp[0], H.w).divideScalar(Math.max(dt, .005)); if (H.v.length() > 8) H.v.set(0, 0, 0); }
-    H.w.copy(jp[0]); H.palm = (H.palm || new V3()).copy(jp[11]);
-    if (jp[4].distanceTo(jp[9]) < .017) { if (!H.pin) pairPinch(side); H.pin = true; } else H.pin = false;
-    H.ok = true;
+    const side = src.handedness; if (!hands[side]) continue; if (!src.hand) { if (src.gripSpace) loose[side] = src; continue; } if (seen[side]) continue;
+    let i = 0, ok = true; const H = hands[side];
+    for (const j of src.hand.values()) { const p = frame.getJointPose?.(j, space); if (!p) { ok = false; break; } jp[i].copy(p.transform.position); handArt.joint(side, i, p.transform, dt); i++; }
+    if (!ok) continue; H.w.copy(jp[0]); H.palm.copy(jp[11]); move(side, H.sel ? 0 : jp[4].distanceTo(jp[9])); handArt.show(side, true);
   }
-  for (const side of ['left', 'right']) if (!seen[side]) { hands[side].ok = false; const o = side === 'left' ? 0 : JOINTS; for (let i = 0; i < JOINTS; i++) { handMesh.setMatrixAt(o + i, ZERO); boneMesh.setMatrixAt(o + i, ZERO); } }
-  handMesh.visible = boneMesh.visible = true; handMesh.instanceMatrix.needsUpdate = boneMesh.instanceMatrix.needsUpdate = true;
+  // No joint tracking? A held pinch still reports where the hand is, which is all a stroke needs.
+  for (const side in loose) if (!seen[side]) { const p = frame.getPose(loose[side].gripSpace, space); if (p) { hands[side].w.copy(p.transform.position); hands[side].palm.copy(hands[side].w); move(side, hands[side].sel ? 0 : 1); } }
+  for (const side in hands) { if (!seen[side]) { hands[side].ok = false; hands[side].k.lost(); } if (!seen[side] || loose[side] && !handArt.side[side].m.visible) handArt.show(side, false); }
+  if (popUp.update(dt, hands.left.k, hands.right.k) && sim?.phase === 'caught') popup = true;
 }
-const hw = new V3(), fwdL = new V3(), prevHead = new V3();
-function strokePower(dt) { // real paddling: how fast each hand is pulled from ahead of you to your hip
-  fwdL.set(-Math.sin(neutral.yaw), 0, -Math.cos(neutral.yaw)); let sum = 0;
-  const hv = mid.subVectors(head.p, prevHead).divideScalar(Math.max(dt, .005)).dot(fwdL);
-  for (const side of ['left', 'right']) {
-    const H = hands[side]; if (!H.ok || !H.v || H.w.y > head.p.y - .05) continue;
-    const back = -(H.v.dot(fwdL) - hv); if (back > .15) { sum += Math.min(back, 2.2); splash(H.w, back); if (!H.pull) { H.pull = true; sound.burst(900, .22, .5); } } else if (back < -.1) H.pull = false;
-  }
-  const target = clamp(sum / .75, 0, 1.3); power += (target - power) * (1 - Math.exp(-dt / (target > power ? .3 : .75)));
+function paddleFx(side, H, e) { // where the hand is, water moves: a soft splash as it bites, a trickle while it pulls
+  if (!H.k.wet) return; hw.copy(H.w).applyMatrix4(rig.matrixWorld); const sg = side === 'left' ? -1 : 1, ry = rig.rotation.y + neutral.yaw, bx = Math.sin(ry), bz = Math.cos(ry);
+  world.handSplash(hw.x, waterAt(hw.x, hw.z), hw.z, H.k.pull, bx, bz, e === 'in'); if (e === 'in') { sound.paddle(sg, .45 + H.k.pull * .5); dip = Math.min(1, .4 + H.k.pull * .4); dipSide = sg; }
 }
-function splash(local, k) { hw.copy(local).applyMatrix4(rig.matrixWorld); if (Math.random() < .5 * k) world.drop(hw.x, Math.min(hw.y, sim.pos.y + .1), hw.z, (Math.random() - .5), .6 + Math.random(), (Math.random() - .5), .015 + Math.random() * .03, .5); }
-function tapStroke() { stroke = Math.min(stroke + .62, 1.25); sound.burst(900, .2, .45); }
+const waterAt = (x, z) => { const sg = opt.side === 'right' ? 1 : -1, u = -x * sg - sim.S; return sim.wave.at(u, sim.D + sim.d + z, wq).y + world.chopAt(-z, -sg * x, 0, cq).h; }, wq = {}, cq = {};
+function tapStroke() { stroke = Math.min(stroke + .62, 1.25); tapSide = -tapSide; sound.paddle(tapSide, .7); dip = .7; dipSide = tapSide; if (sim && state === 'surf') { const y = rig.rotation.y; hw.set(tapSide * .42, 0, -.35).applyAxisAngle(UP, y); const x = rig.position.x + hw.x, z = rig.position.z + hw.z; world.handSplash(x, waterAt(x, z), z, 1, Math.sin(y), Math.cos(y), true); } }
+let tapSide = 1, dip = 0, dipSide = 1, bob = 0, bobV = 0, rollB = 0, lastVy = 0, lastL = 0, turnB = 0, carve = 0;
 
 addEventListener('keydown', e => {
   if (state === 'attract') return; if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
@@ -168,7 +156,7 @@ function frame(ms, xf) {
   const inXR = renderer.xr.isPresenting && xf; prevHead.copy(head.p);
   if (inXR) {
     const pose = xf.getViewerPose(renderer.xr.getReferenceSpace()); if (!pose) { renderer.render(scene, camera); return; }
-    head.p.copy(pose.transform.position); tmpQ.copy(pose.transform.orientation); dir.set(0, 0, -1).applyQuaternion(tmpQ);
+    head.p.copy(pose.transform.position); tmpQ.copy(pose.transform.orientation); dir.set(1, 0, 0).applyQuaternion(tmpQ).toArray(head.right); dir.set(0, 1, 0).applyQuaternion(tmpQ).toArray(head.up); dir.set(0, 0, -1).applyQuaternion(tmpQ);
     if (Math.abs(dir.y) < .97) head.yaw = Math.atan2(-dir.x, -dir.z);
     readHands(xf, dt);
     if (state === 'enter') menu();
@@ -197,7 +185,10 @@ function frame(ms, xf) {
       const lx = dx * Math.cos(ry) + dz * Math.sin(ry), lz = -dx * Math.sin(ry) + dz * Math.cos(ry);
       const dead = (v, d) => Math.sign(v) * Math.max(0, Math.abs(v) - d) / (1 - d);
       if (inXR) {
-        strokePower(dt); lean = clamp(dead(lx * sg / .20, .15), -1, 1); fwd = clamp(dead(-lz / .20, .2), -1, 1);
+        power = strokePower(power, dt, [hands.left.k, hands.right.k]);
+        // Tilt your head and body the way you would lean a board. The first moment after standing sets what 'upright' means for you.
+        const ro = headTilt(head.right, head.up, [-Math.sin(neutral.yaw), -Math.cos(neutral.yaw)]); if (sim.phase !== 'ride') neutral.roll = 0; else if (sim.rideT < 1.2) neutral.roll += (clamp(ro, -.2, .2) - neutral.roll) * (1 - Math.exp(-dt * 3));
+        lean += (steer(ro - neutral.roll, lx) * sg - lean) * (1 - Math.exp(-dt / .07)); fwd = clamp(dead(-lz / .20, .2), -1, 1);
         if (sim.phase === 'caught' && stance === 'lying' && head.p.y > neutral.y + .32) popup = true;
         let dr = 0; for (const side of ['left', 'right']) { const H = hands[side]; if (!H.ok || !H.palm || sim.phase !== 'ride') continue;
           hw.copy(H.palm).applyMatrix4(rig.matrixWorld); const hu = -hw.x * sg - sim.S;
@@ -242,16 +233,33 @@ function frame(ms, xf) {
   // The camera follows the water through a soft spring so small bumps don't shake your head.
   camY += (by - camY) * (1 - Math.exp(-dt * 14)); if (Math.abs(by - camY) > 1.2) camY = by;
   qv.set(neutral.x, 0, neutral.z).applyAxisAngle(UP, rig.rotation.y);
-  rig.position.set(bx - sg * leanN - qv.x, camY + chopEye + yOff, bz - qv.z); rig.updateMatrixWorld(true);
+  rig.position.set(bx - sg * leanN - qv.x, camY + chopEye + bob * .5 * pronE + yOff, bz - qv.z); rig.updateMatrixWorld(true);
 
-  world.board.visible = !!sim || state === 'ready';
+  world.board.visible = !!sim || state === 'ready'; const B = world.uniforms.uBoardV.value; B.x = world.board.visible ? 1 : 0;
   if (world.board.visible) {
-    const nx = sim ? sim.pos.nu : 0, ny = sim ? sim.pos.ny : 1; n3.set(-sg * nx, Math.max(ny, .15), 0).normalize(); n3.x += sg * ch.hs * .7; n3.z += ch.hd * .7; n3.normalize();
+    const nx = sim ? sim.pos.nu : 0, ny = sim ? sim.pos.ny : 1, prone = !(sim && (sim.phase === 'ride' || sim.wasRide)); pronE += ((prone ? 1 : 0) - pronE) * Math.min(1, dt * 5);
+    // It floats: a soft spring that strokes, bumps and your weight keep disturbing.
+    const vy = (ch.h - lastVy) / dt; lastVy = ch.h; const slap = clamp(-(vy) * .5 - .25, 0, 1) * (sim ? 1 : 0); dip *= Math.exp(-dt * 3.2);
+    bobV += (-bob * 46 - bobV * 5.5 - dip * .55 - clamp(vy, -1, 1) * .5) * dt; bob = clamp(bob + bobV * dt, -.05, .05); const idle = pronE * (Math.sin(now * 1.35) * .010 + Math.sin(now * .83 + 1) * .007);
+    // Banking and turning follow your steering; paddling rocks it from side to side.
+    const vL = sim && riding ? clamp((sim.L - lastL) / dt, -1.2, 1.2) : 0; lastL = sim ? sim.L : 0; turnB += (vL - turnB) * Math.min(1, dt * 5); carve += ((riding ? lean : 0) - carve) * Math.min(1, dt * 7);
+    rollB += ((prone ? dipSide * dip * .10 + Math.sin(now * .9) * .022 : carve * sg * .30) - rollB) * Math.min(1, dt * 7);
+    n3.set(-sg * nx, Math.max(ny, .15), 0).normalize(); n3.x += sg * ch.hs * .7; n3.z += ch.hd * .7; n3.normalize();
     f3.set(-sg * Math.sin(heading), 0, -Math.cos(heading)); f3.addScaledVector(n3, -f3.dot(n3)).normalize(); r3.crossVectors(f3, n3);
+    f3.addScaledVector(r3, sg * clamp(turnB * .55, -.35, .35)).addScaledVector(n3, (prone ? bobV * .10 + .012 : .03) + clamp(fwd < 0 ? -fwd : -fwd * .5, -.4, 1) * .06 * (prone ? 0 : 1)).normalize(); n3.addScaledVector(r3, rollB); n3.addScaledVector(f3, -n3.dot(f3)).normalize(); r3.crossVectors(f3, n3);
     bm.makeBasis(r3, n3, f3.clone().negate()); boardQ.setFromRotationMatrix(bm); world.board.quaternion.slerp(boardQ, Math.min(1, dt * 12));
-    const prone = !(sim && (sim.phase === 'ride' || sim.wasRide)); pronE += ((prone ? 1 : 0) - pronE) * Math.min(1, dt * 5);
-    world.board.position.set(bx - sg * nx * ch.h, camY + ny * ch.h + .05, bz).addScaledVector(f3, lerp(.22, -.12, pronE));
-  }
+    const lift = .026 + bob + idle; world.board.position.set(bx - sg * nx * (ch.h + lift), camY + ny * (ch.h + lift), bz).addScaledVector(f3, lerp(.22, -.12, pronE)); world.board.updateMatrixWorld(true);
+    // Everything the board does to the water comes from how it is moving through it.
+    const flow = !sim ? 0 : riding ? clamp(sim.vd / 9) : clamp(Math.hypot(sim.v, sim.vd) / 5), turn = riding ? clamp(carve * sg * .75 + turnB * sg * .8, -1, 1) : 0;
+    world.uniforms.uBoard.value.copy(world.board.matrixWorld).invert(); B.y = flow; B.z = turn; B.w = pronE;
+    world.updateTrail(dt, sim && state !== 'end' ? sim : null, !!riding, flow, turn);
+    if (sim && state !== 'end') { spr.pos.copy(world.board.position); spr.f.copy(f3); spr.r.copy(r3); spr.n.copy(n3); spr.speed = riding ? flow : flow * .9; spr.turn = turn; spr.slap = slap * (.3 + flow); spr.vel.set(riding ? -sg * sim.wave.c : -sg * sim.v, 0, -sim.vd); world.boardSpray(dt, spr);
+      if (Math.abs(turn) > .55 && now - carveT > .7) { carveT = now; sound.burst(1100, .10 * Math.abs(turn), .6); } if (slap > .3 && now - slapT > .4) { slapT = now; sound.burst(420, .16 * slap, .3); } }
+    if (inXR || state !== 'attract') { qv.set(neutral.x + head.p.x - neutral.x, head.p.y, head.p.z).applyMatrix4(rig.matrixWorld); world.board.worldToLocal(qv); }
+    else qv.set(0, 1.1, .2);
+    body.g.visible = state !== 'attract'; body.cover = sim ? sim.wave.covered(sim.D) * .8 : 0; if (body.g.visible) body.update(pronE, qv, now, power, carve);
+  } else world.updateTrail(dt, null);
+  handArt.mat.uniforms.uCover.value = body.cover || 0;
   if (state === 'end' && sim && sim.result.kind !== 'win' && sim.result.kind !== 'miss') fadeF += (1 - fadeF) * Math.min(1, dt * 5);
   else if (state === 'end' && stateT > 1.4) fadeF += (1 - fadeF) * Math.min(1, dt * 6); else fadeF *= Math.exp(-dt * 3.5);
   const turning = clamp(Math.abs(heading - oldH) / dt * .7) * (inXR ? 1 : 0); veilV += (turning - veilV) * Math.min(1, dt * 6);
@@ -268,7 +276,8 @@ function frame(ms, xf) {
   const layer = inXR && renderer.xr.getSession()?.renderState.baseLayer; world.uPix.value = (layer ? layer.framebufferHeight : innerHeight * renderer.getPixelRatio()) / 2;
   renderer.render(scene, camera);
 }
-const chopNow = {}; let chopEye = 0, yOff = 0, camY = 0, leanN = 0, pronE = 1;
+const chopNow = {}, spr = { pos: new V3(), f: new V3(), r: new V3(), n: new V3(), vel: new V3() }; let carveT = 0, slapT = 0;
+let chopEye = 0, yOff = 0, camY = 0, leanN = 0, pronE = 1;
 function offset() {
   if (state === 'attract') return -.18;
   if (!sim) return state === 'ready' && opt.mode !== 'tube' && !opt.xr ? .45 - 1.2 : state === 'ready' ? 0 : 1.15 - neutral.y;
@@ -288,8 +297,8 @@ async function enterXR() {
   sound.start(); const b = $('xr'); b.disabled = true;
   try {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'hand-tracking'] });
-    session.addEventListener('selectstart', onSelect);
-    session.addEventListener('end', () => { opt.xr = false; handMesh.visible = boneMesh.visible = false; panel.mesh.visible = cue.mesh.visible = false; sim = null; neutral.x = neutral.z = neutral.yaw = 0; neutral.y = 1.2; heading = 0; rig.rotation.y = 0; go('attract'); document.body.classList.remove('in'); b.disabled = false; setTimeout(resize, 50); });
+    session.addEventListener('selectstart', onSelect); session.addEventListener('selectend', onRelease);
+    session.addEventListener('end', () => { opt.xr = false; for (const k in hands) { handArt.show(k, false); hands[k].sel = false; hands[k].k.lost(); } panel.mesh.visible = cue.mesh.visible = false; sim = null; neutral.x = neutral.z = neutral.yaw = 0; neutral.y = 1.2; heading = 0; rig.rotation.y = 0; go('attract'); document.body.classList.remove('in'); b.disabled = false; setTimeout(resize, 50); });
     renderer.xr.setFoveation(1); await renderer.xr.setSession(session);
     opt.xr = true; sim = null; go('enter'); document.body.classList.add('in');
   } catch (err) { b.disabled = false; $('note').textContent = `Couldn't start the immersive view (${err.message || err.name}). Reload the page in Safari on Vision Pro and allow hand tracking when asked.`; }
@@ -302,4 +311,4 @@ $('flat').onclick = () => { sound.start(); document.body.classList.add('in'); $(
     ? 'This is the on-screen preview. The immersive version needs the page opened directly in Safari on Vision Pro.' : 'For the immersive version, open this page in Safari on your Vision Pro.';
 })();
 renderer.setAnimationLoop(frame);
-window.__tube = { get s() { return { state, sim, stance, power, best, opt, neutral, head, heading, panel, rig, xp, wild, cue, sound, lean, fwd, handDrag, win, hands }; }, press, frame, stop: () => renderer.setAnimationLoop(null), tapStroke, pop: () => { popup = true; }, camera, renderer, look, keys };
+window.__tube = { get s() { return { state, sim, stance, power, best, opt, neutral, head, heading, panel, rig, xp, wild, cue, sound, lean, fwd, handDrag, win, hands, world, body, handArt }; }, press, frame, stop: () => renderer.setAnimationLoop(null), tapStroke, pop: () => { popup = true; }, camera, renderer, look, keys };
